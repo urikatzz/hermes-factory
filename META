@@ -1,0 +1,93 @@
+{
+  "schema": "factory-sprite-set/v1",
+  "size": {
+    "width": 32,
+    "height": 32
+  },
+  "items": [
+    {
+      "name": "A",
+      "file": "glyph-A.png",
+      "width": 32,
+      "height": 32,
+      "blank": false,
+      "edge_contact": {
+        "left": false,
+        "right": false,
+        "top": false,
+        "bottom": false
+      },
+      "fragment_count": 0
+    },
+    {
+      "name": "B",
+      "file": "glyph-B.png",
+      "width": 32,
+      "height": 32,
+      "blank": false,
+      "edge_contact": {
+        "left": false,
+        "right": false,
+        "top": false,
+        "bottom": false
+      },
+      "fragment_count": 0
+    },
+    {
+      "name": "C",
+      "file": "glyph-C.png",
+      "width": 32,
+      "height": 32,
+      "blank": false,
+      "edge_contact": {
+        "left": false,
+        "right": false,
+        "top": false,
+        "bottom": false
+      },
+      "fragment_count": 0
+    },
+    {
+      "name": "D",
+      "file": "glyph-D.png",
+      "width": 32,
+      "height": 32,
+      "blank": false,
+      "edge_contact": {
+        "left": false,
+        "right": false,
+        "top": false,
+        "bottom": false
+      },
+      "fragment_count": 0
+    },
+    {
+      "name": "E",
+      "file": "glyph-E.png",
+      "width": 32,
+      "height": 32,
+      "blank": false,
+      "edge_contact": {
+        "left": false,
+        "right": false,
+        "top": false,
+        "bottom": false
+      },
+      "fragment_count": 0
+    },
+    {
+      "name": "F",
+      "file": "glyph-F.png",
+      "width": 32,
+      "height": 32,
+      "blank": false,
+      "edge_contact": {
+        "left": false,
+        "right": false,
+        "top": false,
+        "bottom": false
+      },
+      "fragment_count": 0
+    }
+  ]
+}
