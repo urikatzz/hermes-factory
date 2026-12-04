@@ -45,7 +45,7 @@
             "model": "synthetic-model",
             "provider": "test-provider"
           },
-          "claude-reviewer": {
+          "code-reviewer": {
             "effort": "medium",
             "model": "synthetic-model",
             "provider": "test-provider"
@@ -93,7 +93,7 @@
               "instructions": "",
               "key": "review",
               "kind": "review",
-              "profile": "claude-reviewer"
+              "profile": "code-reviewer"
             }
           ],
           "revision": 1,
@@ -195,7 +195,7 @@
             "model": "synthetic-model",
             "provider": "test-provider"
           },
-          "claude-reviewer": {
+          "code-reviewer": {
             "effort": "medium",
             "model": "synthetic-model",
             "provider": "test-provider"
@@ -243,7 +243,7 @@
               "instructions": "",
               "key": "review",
               "kind": "review",
-              "profile": "claude-reviewer"
+              "profile": "code-reviewer"
             }
           ],
           "revision": 1,

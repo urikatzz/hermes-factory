@@ -35,7 +35,7 @@ class AdjudicationFlow(ReferenceFlow):
         self.explained_director()
         self.approve()
         self.architect([self.visual_task()])
-        return self.only('claude-reviewer')
+        return self.only('code-reviewer')
 
     def rule(self, stage, verdict, findings=(), **kwargs):
         entries = [dict(id=i, verdict=verdict, quote=QUOTE, rationale='Judged against the approved image and the surrounding text of the plan sentence.') for i in self.candidate_ids()]
@@ -107,13 +107,13 @@ class PlanReviewRulingTests(AdjudicationFlow):
     def test_a_reviewer_who_rules_on_nothing_is_sent_back(self):
         reviewer = self.to_plan_review()
         self.finish(reviewer, 'Plan reviewed.', document='PLAN-REVIEW.md')
-        self.assertIn('scan-adjudication', self.rejection('claude-reviewer')[1]['previous_handoff_rejected']['reason'])
+        self.assertIn('scan-adjudication', self.rejection('code-reviewer')[1]['previous_handoff_rejected']['reason'])
 
     def test_a_ruling_must_quote_the_flagged_text_and_say_why(self):
         reviewer = self.to_plan_review()
         entries = [dict(id=self.candidate_ids()[0], verdict='benign', quote='unrelated words entirely here', rationale='x' * 50)]
         self.finish(reviewer, 'Plan reviewed.', document='PLAN-REVIEW.md', adjudication=entries)
-        self.assertIn('must quote at least 15 characters', self.rejection('claude-reviewer')[1]['previous_handoff_rejected']['reason'])
+        self.assertIn('must quote at least 15 characters', self.rejection('code-reviewer')[1]['previous_handoff_rejected']['reason'])
 
     def test_a_benign_ruling_lets_the_plan_proceed(self):
         reviewer = self.to_plan_review()
@@ -123,8 +123,8 @@ class PlanReviewRulingTests(AdjudicationFlow):
     def test_a_contradiction_ruling_needs_a_blocking_finding_and_then_returns_the_plan(self):
         reviewer = self.to_plan_review()
         self.rule(reviewer, 'contradiction')
-        self.assertIn('needs a BLOCKER/HIGH finding naming that id', self.rejection('claude-reviewer')[1]['previous_handoff_rejected']['reason'])
-        self.rule(self.only('claude-reviewer'), 'contradiction', findings=[f"F1|HIGH|AC1|PLAN.md|{self.candidate_ids()[0]} contradicts V1: stripes removed"])
+        self.assertIn('needs a BLOCKER/HIGH finding naming that id', self.rejection('code-reviewer')[1]['previous_handoff_rejected']['reason'])
+        self.rule(self.only('code-reviewer'), 'contradiction', findings=[f"F1|HIGH|AC1|PLAN.md|{self.candidate_ids()[0]} contradicts V1: stripes removed"])
         self.assertEqual([r['profile'] for r in self.board.ready()], ['architect'])  # the plan goes back; nothing proceeds
 
     def test_an_ambiguous_ruling_stops_for_a_human_who_can_resolve_it_explicitly(self):
@@ -138,7 +138,7 @@ class PlanReviewRulingTests(AdjudicationFlow):
             self.tick()
         self.controller.resume(self.conn, self.root, 'Recovered. SCAN-BENIGN ' + identifier)
         self.assertEqual(self.document()['scan_resolved'], [identifier])
-        reviewer = self.only('claude-reviewer')
+        reviewer = self.only('code-reviewer')
         self.assertNotIn('"explained_scan_candidates"', self.board.cards[reviewer['task_id']]['body'])  # the context key; the instruction text still names it
         self.finish(reviewer, 'Plan reviewed.', document='PLAN-REVIEW.md')
         self.assertEqual([r['profile'] for r in self.board.ready()], ['developer'])

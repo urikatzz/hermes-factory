@@ -45,7 +45,7 @@ class ReleaseTests(unittest.TestCase):
             self.assertIn('factory-retro',store.read_defaults().roles)
             self.assertEqual(capture.preview({'type':'feature'}).execution_version,2)
             self.assertTrue((home/'profiles/factory-retro/plugins/factory-models/factory_dashboard/project_controller.py').is_file())
-            for role in ('architect','art-director','art-reviewer','claude-reviewer'):
+            for role in ('architect','art-director','art-reviewer','code-reviewer'):
                 self.assertIn('vision',yaml.safe_load((home/'profiles'/role/'config.yaml').read_text())['platform_toolsets']['cli'],role)
                 self.assertIn('Authority, highest first',(home/'profiles'/role/'SOUL.md').read_text())
             self.assertNotIn('vision',yaml.safe_load((home/'profiles/developer/config.yaml').read_text()).get('platform_toolsets',{}).get('cli',[]))

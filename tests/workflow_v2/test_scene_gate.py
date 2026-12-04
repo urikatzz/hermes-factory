@@ -64,7 +64,7 @@ class IntegrationWriterCardTests(SceneFlow):
     def test_an_asset_task_writer_card_has_no_scene_assembly_text(self):
         self.approved_director()
         self.architect([self.visual_task(owner='artist')])
-        self.finish(self.only('claude-reviewer'), 'Plan reviewed against the reference.', document='PLAN-REVIEW.md')
+        self.finish(self.only('code-reviewer'), 'Plan reviewed against the reference.', document='PLAN-REVIEW.md')
         self.assertNotIn('Scene assembly', self.board.cards[self.only('artist')['task_id']]['body'])
 
 

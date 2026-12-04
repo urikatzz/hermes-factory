@@ -65,7 +65,7 @@ def validate_variant(variant):
             raise ValueError('Invalid captured stage')
         keys.add(stage['key']); profiles.append(stage['profile'])
     reviewers = [s['profile'] for s in workflow['reviewers']]
-    if len(set(reviewers)) != len(reviewers) or 'claude-reviewer' not in reviewers:
+    if len(set(reviewers)) != len(reviewers) or 'code-reviewer' not in reviewers:
         raise ValueError('Invalid captured code review panel')
     writers = {workflow[k]['profile'] for k in ('implement','repair')}
     if writers & (set(reviewers) | {workflow['verify']['profile']}):

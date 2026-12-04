@@ -66,7 +66,7 @@ class OriginalFailure(ReferenceFlow):
                      acceptance={'AC1': 'V1: art/style/STYLE.md no longer defers or forbids the approved look'})
         look = self.visual_task(id='look', dependencies=['bible'], acceptance={'AC1': 'V1 the presentation follows the approved image in the rendered game'})
         self.architect([amend, look])
-        reviewer = self.only('claude-reviewer')
+        reviewer = self.only('code-reviewer')
         self.assertIn('Reference audit (mandatory)', self.board.cards[reviewer['task_id']]['body'])
 
 
@@ -84,7 +84,7 @@ class OtherProject(ReferenceFlow):
     def test_the_whole_flow_works_with_another_layout_and_nothing_project_specific(self):
         self.approved_director()
         self.architect([self.visual_task()])
-        self.only('claude-reviewer')
+        self.only('code-reviewer')
 
     def test_the_same_gates_hold_there(self):
         self.approved_director()

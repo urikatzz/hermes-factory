@@ -15,7 +15,7 @@ from factory_dashboard.workflow_templates import _preset
 NEEDS = dict(art=False, audio=False, ui=False, ux=False)
 ART = {**NEEDS, 'art': True}
 TOPICS = ('composition', 'palette', 'hud', 'subjects', 'materials', 'lighting')
-VISION_PROFILES = ['art-director', 'architect', 'claude-reviewer', 'art-reviewer']
+VISION_PROFILES = ['art-director', 'architect', 'code-reviewer', 'art-reviewer']
 
 
 def write_project(root, references, png=b'approved-reference-bytes', png_path='docs/look/reference.png', file='docs/references.json', extra=None):

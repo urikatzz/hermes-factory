@@ -97,7 +97,7 @@ class ProjectControllerTests(unittest.TestCase):
         if art:
             self.approve()
         self.architect(tasks)
-        self.board.complete(self.only('claude-reviewer'))
+        self.board.complete(self.only('code-reviewer'))
         self.tick()
 
     def approval_phrase(self):
@@ -129,7 +129,7 @@ class ProjectControllerTests(unittest.TestCase):
         self.assertFalse(self.conn.execute("SELECT 1 FROM factory_workflow_stages WHERE kind='review'").fetchone())
         self.board.complete(self.only('verifier'))
         self.tick()
-        self.assertEqual([r['profile'] for r in self.board.ready()], ['claude-reviewer', 'security-reviewer'])
+        self.assertEqual([r['profile'] for r in self.board.ready()], ['code-reviewer', 'security-reviewer'])
 
     def test_failed_verification_repairs_before_any_reviews_and_reverifies(self):
         self.plan()
@@ -145,7 +145,7 @@ class ProjectControllerTests(unittest.TestCase):
         self.tick()
         self.board.complete(self.only('factory-orchestrator'),project_scope=NEEDS);self.tick()
         self.architect([{**CODE, 'acceptance': {'AC1': 'Works', 'AC2': 'Also works'}}],ac_ids=['AC1','AC2'])
-        self.board.complete(self.only('claude-reviewer'));self.tick()
+        self.board.complete(self.only('code-reviewer'));self.tick()
         self.board.complete(self.only('developer'),ac_ids=['AC1','AC2']);self.tick()
         self.board.complete(self.only('verifier'), verdict='FAIL', ac_results={'AC1': 'fail', 'AC2': 'pass'});self.tick()
         self.board.complete(self.only('fixer'),ac_ids=['AC1']);self.tick()
@@ -216,7 +216,7 @@ class ProjectControllerTests(unittest.TestCase):
         self.board.complete(self.only('verifier'));self.tick()
         ready=[r['profile'] for r in self.board.ready()]
         self.assertNotIn('art-reviewer',ready)                # no visual review of an individual asset task...
-        self.board.complete(next(r for r in self.board.ready() if r['profile']=='claude-reviewer'))
+        self.board.complete(next(r for r in self.board.ready() if r['profile']=='code-reviewer'))
         for row in self.board.ready():
             self.board.complete(row)
         self.tick()
@@ -279,14 +279,14 @@ class ProjectControllerTests(unittest.TestCase):
         self.tick()
         self.board.complete(self.only('factory-orchestrator'),project_scope=NEEDS);self.tick()
         self.architect()
-        self.board.complete(self.only('claude-reviewer'),findings=['F1|HIGH|AC1|code|Criterion is not testable'])
+        self.board.complete(self.only('code-reviewer'),findings=['F1|HIGH|AC1|code|Criterion is not testable'])
         self.tick()
         stage=self.only('architect')
         self.assertEqual(stage['cycle'],1)
         self.assertIn('Criterion is not testable',self.board.cards[stage['task_id']]['body'])
         self.assertFalse(self.conn.execute("SELECT 1 FROM factory_workflow_stages WHERE kind='implement'").fetchone())
         self.architect()
-        self.board.complete(self.only('claude-reviewer'),findings=['F1|LOW|-|code|Consider a clearer title'])
+        self.board.complete(self.only('code-reviewer'),findings=['F1|LOW|-|code|Consider a clearer title'])
         self.tick()
         self.only('developer')
 
@@ -308,7 +308,7 @@ class ProjectControllerTests(unittest.TestCase):
         self.assertEqual((rejection['attempt'], rejection['max_attempts']), (1, 2))
         self.assertEqual(self.project().get('replans', 0), 0)
         self.architect()
-        self.only('claude-reviewer')
+        self.only('code-reviewer')
 
     def test_every_structural_error_of_a_plan_is_reported_at_once(self):
         self.start_planning()
@@ -333,7 +333,7 @@ class ProjectControllerTests(unittest.TestCase):
             self.architect(tasks=self.BAD_PLAN)
         for _ in range(3):  # then valid plans that the plan review rejects: both architectural replans are still available
             self.architect()
-            self.board.complete(self.only('claude-reviewer'), findings=['F1|BLOCKER|-|code|Request requirement is missing']); self.tick()
+            self.board.complete(self.only('code-reviewer'), findings=['F1|BLOCKER|-|code|Request requirement is missing']); self.tick()
         self.assertEqual(self.project()['replans'], 2)
         self.assertEqual(self.project()['terminal']['phase'], 'human_review')
 
@@ -341,7 +341,7 @@ class ProjectControllerTests(unittest.TestCase):
         self.start_planning()
         for _ in range(3):
             self.architect()
-            self.board.complete(self.only('claude-reviewer'), findings=['F1|BLOCKER|-|code|Request requirement is missing']); self.tick()
+            self.board.complete(self.only('code-reviewer'), findings=['F1|BLOCKER|-|code|Request requirement is missing']); self.tick()
         self.no_retro(); self.tick()
         self.assertEqual(self.state.read_root(self.conn, self.root)['phase'], 'human_review')
 
@@ -355,7 +355,7 @@ class ProjectControllerTests(unittest.TestCase):
         self.assertEqual([e['kind'] for e in grants['log']], ['granted', 'consumed'])
         self.assertIn('One more architect pass', grants['log'][0]['reason'])
         self.architect()
-        self.board.complete(self.only('claude-reviewer'), findings=['F1|BLOCKER|-|code|Still missing']); self.tick()
+        self.board.complete(self.only('code-reviewer'), findings=['F1|BLOCKER|-|code|Still missing']); self.tick()
         self.assertEqual(self.project()['terminal']['phase'], 'human_review')  # the single grant is spent: a human decides again
         self.assertEqual(self.project()['replans'], 3)
 
@@ -381,7 +381,7 @@ class ProjectControllerTests(unittest.TestCase):
         self.board.complete(self.only('factory-orchestrator'),project_scope=NEEDS);self.tick()
         for _ in range(3):
             self.architect()
-            self.board.complete(self.only('claude-reviewer'),findings=['F1|BLOCKER|-|code|Request requirement is missing'])
+            self.board.complete(self.only('code-reviewer'),findings=['F1|BLOCKER|-|code|Request requirement is missing'])
             self.tick()
         self.no_retro()
         self.assertEqual(self.tick()['phase'],'human_review')
@@ -396,7 +396,7 @@ class ProjectControllerTests(unittest.TestCase):
         self.assertEqual(stage['cycle'],1)
         self.assertIn('art-director',self.board.cards[stage['task_id']]['body'])
         self.architect([SPRITES])
-        self.board.complete(self.only('claude-reviewer'));self.tick()
+        self.board.complete(self.only('code-reviewer'));self.tick()
         self.only('artist')
         self.assertTrue(self.project()['scope']['art'])
 
@@ -455,35 +455,35 @@ class ProjectControllerTests(unittest.TestCase):
         self.tick()
         self.board.complete(self.only('factory-orchestrator'),project_scope={**NEEDS,'ui':True,'ux':True});self.tick()
         self.architect([ux])
-        self.board.complete(self.only('claude-reviewer'));self.tick()
+        self.board.complete(self.only('code-reviewer'));self.tick()
         self.board.complete(self.only('developer'));self.tick()
         self.board.complete(self.only('verifier'));self.tick()
-        self.assertEqual(self.panel(),['claude-reviewer','security-reviewer','ui-reviewer'])
+        self.assertEqual(self.panel(),['code-reviewer','security-reviewer','ui-ux-reviewer'])
         for row in self.board.ready():
-            extra=dict(verdict='CHANGES_REQUIRED',findings=['F1|HIGH|AC1|menu|Dead end']) if row['profile']=='ui-reviewer' else {}
+            extra=dict(verdict='CHANGES_REQUIRED',findings=['F1|HIGH|AC1|menu|Dead end']) if row['profile']=='ui-ux-reviewer' else {}
             self.board.complete(row,**extra)
         self.tick()
         self.board.complete(self.only('fixer'));self.tick()
         self.board.complete(self.only('verifier'));self.tick()
-        self.assertEqual(self.panel(),['claude-reviewer','security-reviewer','ui-reviewer'])
+        self.assertEqual(self.panel(),['code-reviewer','security-reviewer','ui-ux-reviewer'])
         for row in self.board.ready():self.board.complete(row)
         self.tick()
         # Final integration always reviews the delivered manifest with the complete panel.
         self.board.complete(self.only('developer'));self.tick()
         self.board.complete(self.only('verifier'));self.tick()
-        self.assertEqual(self.panel(),['claude-reviewer','security-reviewer','ui-reviewer'])
+        self.assertEqual(self.panel(),['code-reviewer','security-reviewer','ui-ux-reviewer'])
 
     def test_repair_before_any_review_still_owes_the_complete_panel(self):
         self.plan()
         self.fail_first_task()
         self.board.complete(self.only('fixer'));self.tick()
         self.board.complete(self.only('verifier'));self.tick()
-        self.assertEqual(self.panel(),['claude-reviewer','security-reviewer'])
+        self.assertEqual(self.panel(),['code-reviewer','security-reviewer'])
 
     def test_one_code_reviewer_even_on_high_risk_tasks_and_integration(self):
         risky=dict(CODE,id='auth',risk='high',dependencies=['code'])
         self.plan(tasks=[CODE,risky])
-        for panel in [['claude-reviewer','security-reviewer']]*3:
+        for panel in [['code-reviewer','security-reviewer']]*3:
             self.board.complete(self.only('developer'));self.tick()
             self.board.complete(self.only('verifier'));self.tick()
             self.assertEqual(self.panel(),panel)
@@ -498,7 +498,7 @@ class ProjectControllerTests(unittest.TestCase):
         self.board.complete(self.only('art-director'));self.tick()
         self.approve()
         self.architect([SPRITES,code],ac_ids=['AC1','AC2'])
-        self.board.complete(self.only('claude-reviewer'));self.tick()
+        self.board.complete(self.only('code-reviewer'));self.tick()
         for writer,ac in (('artist','AC1'),('developer','AC2')):
             self.board.complete(self.only(writer),ac_ids=[ac]);self.tick()
             self.board.complete(self.only('verifier'),ac_results={ac:'pass'});self.tick()
@@ -533,11 +533,11 @@ class ProjectControllerTests(unittest.TestCase):
         self.tick()
         self.board.complete(self.only('factory-orchestrator'),project_scope=NEEDS);self.tick()
         self.architect()
-        reviewer=self.only('claude-reviewer')
+        reviewer=self.only('code-reviewer')
         self.conn.execute("UPDATE tasks SET status='blocked' WHERE id=?",(reviewer['task_id'],));self.conn.commit()
         self.tick();self.no_retro();self.tick()
         self.controller.resume(self.conn,self.root,'Reviewer credentials restored')
-        stage=self.only('claude-reviewer')
+        stage=self.only('code-reviewer')
         self.assertEqual((stage['stage_key'],stage['evidence_retry']),('project-plan-review',1))
 
     def test_missing_perceptual_evidence_stops_remaining_panel_without_a_retro(self):
@@ -576,7 +576,7 @@ class ProjectControllerTests(unittest.TestCase):
     def test_guard_refused_cleanup_with_a_working_alternative_does_not_block_the_project(self):
         legacy=[dict(cmd='rm -rf scratch',block='dangerous',needed_for='none',attempts=1)]
         self.verify_with(blocked_tools=legacy,tool_incidents=[self.GUARD])
-        self.assertEqual([r['profile'] for r in self.board.ready()],['claude-reviewer','security-reviewer'])
+        self.assertEqual([r['profile'] for r in self.board.ready()],['code-reviewer','security-reviewer'])
         self.assertNotEqual(self.state.read_root(self.conn,self.root)['phase'],'blocked')
 
     def test_unresolved_required_tool_still_blocks_the_project(self):
@@ -624,7 +624,7 @@ class ProjectControllerTests(unittest.TestCase):
         self.assertEqual(rejection['previous_valid_metadata']['manifest_sha12'],'abcdef123456')  # the valid part of the original result
         self.assertEqual((rejection['attempt'],rejection['max_attempts']),(1,2))
         self.board.complete(retry);self.tick()  # a corrected handoff continues the same milestone
-        self.assertEqual([r['profile'] for r in self.board.ready()],['claude-reviewer','security-reviewer'])
+        self.assertEqual([r['profile'] for r in self.board.ready()],['code-reviewer','security-reviewer'])
 
     def test_an_ownership_failure_is_not_retried_as_a_formatting_slip(self):
         self.plan();self.board.complete(self.only('developer'));self.tick()
@@ -642,7 +642,7 @@ class ProjectControllerTests(unittest.TestCase):
         self.board.complete(self.only('art-director')); self.tick()
         self.approve()
         self.architect([task])
-        self.board.complete(self.only('claude-reviewer')); self.tick()
+        self.board.complete(self.only('code-reviewer')); self.tick()
         self.board.complete(self.only('developer')); self.tick()
         self.board.complete(self.only('verifier')); self.tick()
         # The task passes its own review panel (there is no art reviewer in it: the single art review is the final one), then final integration is reached.
@@ -666,7 +666,7 @@ class ProjectControllerTests(unittest.TestCase):
                                                   criteria=[dict(rule='S1', expected='Round', observed='Square', outcome='fail')], evidence=[str(image)])))
                 self.board.complete(row, verdict='CHANGES_REQUIRED', artifacts=[str(report), str(image)],
                                     findings=[art_finding])
-            elif row['profile'] == 'ui-reviewer' and ui:
+            elif row['profile'] == 'ui-ux-reviewer' and ui:
                 self.board.complete(row, verdict='CHANGES_REQUIRED', findings=['F1|MEDIUM|AC1|Assets/Scripts/Builder.cs:HealthBar|Bar inside the ceiling band'], **(ui_extra or {}))
             else:
                 self.complete_review(row)
@@ -677,11 +677,11 @@ class ProjectControllerTests(unittest.TestCase):
         artist = self.only('artist')
         body = self.board.cards[artist['task_id']]['body']
         self.assertIn('art-reviewer:F2', body)
-        self.assertNotIn('ui-reviewer:F1', body)
+        self.assertNotIn('ui-ux-reviewer:F1', body)
         self.board.complete(artist); self.tick()
         fixer = self.only('fixer')
         body = self.board.cards[fixer['task_id']]['body']
-        self.assertIn('ui-reviewer:F1', body)
+        self.assertIn('ui-ux-reviewer:F1', body)
         self.assertNotIn('art-reviewer:F2', body)
 
     def test_a_passing_verifiers_leftover_domain_does_not_summon_an_agent(self):
@@ -785,7 +785,7 @@ class ProjectControllerTests(unittest.TestCase):
         self.assertEqual(self.state.read_root(self.conn, self.root)['phase'], 'blocked')
         count = lambda: self.conn.execute("SELECT COUNT(*) FROM factory_workflow_stages WHERE kind IN ('verify','review')").fetchone()[0]
         before = count()
-        waive = dict(waivers=[dict(ac='AC1', path='Assets/Scripts/Builder.cs', source='ui-reviewer',
+        waive = dict(waivers=[dict(ac='AC1', path='Assets/Scripts/Builder.cs', source='ui-ux-reviewer',
                                    reason='The plan fixes the palette; this contrast concern is waived for the builder')])
         self.controller.resume(self.conn, self.root, 'Waive the contrast concern', waive, True)
         self.assertEqual(count(), before)  # nothing was verified or reviewed again
@@ -811,7 +811,7 @@ class ProjectControllerTests(unittest.TestCase):
         self.board.complete(self.only('factory-orchestrator'), project_scope=dict(art=False, audio=False, ui=False, ux=False)); self.tick()
         later = dict(CODE, id='later', title='Later work', dependencies=['code'], acceptance={'AC3': 'Third'})
         self.architect([two, later], ac_ids=['AC1', 'AC2', 'AC3'])
-        self.board.complete(self.only('claude-reviewer')); self.tick()
+        self.board.complete(self.only('code-reviewer')); self.tick()
         self.board.complete(self.only('developer'), ac_ids=['AC1', 'AC2']); self.tick()
         self.board.complete(self.only('verifier'), verdict='FAIL', ac_results={'AC1': 'fail', 'AC2': 'pass'}); self.tick()
         self.board.complete(self.only('fixer'), ac_ids=repair_ids); self.tick()
@@ -820,7 +820,7 @@ class ProjectControllerTests(unittest.TestCase):
         self.failed_then_repaired(['AC1', 'AC2', 'AC3'])
         self.assertNotIn('terminal', self.project())
         self.board.complete(self.only('verifier'), ac_ids=['AC1', 'AC2'], ac_results={'AC1': 'pass', 'AC2': 'pass'}); self.tick()
-        self.assertEqual([r['profile'] for r in self.board.ready()], ['claude-reviewer', 'security-reviewer'])
+        self.assertEqual([r['profile'] for r in self.board.ready()], ['code-reviewer', 'security-reviewer'])
 
     def two_task_plan(self):
         two = dict(CODE, acceptance={'AC1': 'Works', 'AC2': 'Also works'})
@@ -828,7 +828,7 @@ class ProjectControllerTests(unittest.TestCase):
         self.tick()
         self.board.complete(self.only('factory-orchestrator'), project_scope=dict(art=False, audio=False, ui=False, ux=False)); self.tick()
         self.architect([two, later], ac_ids=['AC1', 'AC2', 'AC3'])
-        self.board.complete(self.only('claude-reviewer')); self.tick()
+        self.board.complete(self.only('code-reviewer')); self.tick()
         self.board.complete(self.only('developer'), ac_ids=['AC1', 'AC2']); self.tick()
 
     def test_a_verifier_listing_other_tasks_criteria_is_judged_only_on_this_tasks_criteria(self):
@@ -836,7 +836,7 @@ class ProjectControllerTests(unittest.TestCase):
         self.board.complete(self.only('verifier'), ac_ids=['AC1', 'AC2', 'AC3'],
                             ac_results={'AC1': 'pass', 'AC2': 'pass', 'AC3': 'unverified:environment'}); self.tick()
         self.assertNotIn('terminal', self.project())
-        self.assertEqual([r['profile'] for r in self.board.ready()], ['claude-reviewer', 'security-reviewer'])
+        self.assertEqual([r['profile'] for r in self.board.ready()], ['code-reviewer', 'security-reviewer'])
 
     def test_this_tasks_own_unverified_environment_criterion_still_blocks_and_a_missing_one_still_fails(self):
         self.two_task_plan()
@@ -866,7 +866,7 @@ class ProjectControllerTests(unittest.TestCase):
         data = json.loads(run[1]); data.pop('tool_incidents'); self.conn.execute('UPDATE task_runs SET metadata=? WHERE id=?', (json.dumps(data), run[0])); self.conn.commit()
         stages = self.conn.execute('SELECT COUNT(*) FROM factory_workflow_stages').fetchone()[0]
         self.controller.resume(self.conn, self.root, 'Re-judge the verifier evidence', None, True)
-        self.assertEqual([r['profile'] for r in self.board.ready()], ['claude-reviewer', 'security-reviewer'])
+        self.assertEqual([r['profile'] for r in self.board.ready()], ['code-reviewer', 'security-reviewer'])
         self.assertEqual(self.conn.execute('SELECT COUNT(*) FROM factory_workflow_stages').fetchone()[0], stages + 2)
         self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM factory_workflow_stages WHERE kind='verify'").fetchone()[0], 3)  # no new verifier
 
@@ -884,10 +884,10 @@ class ProjectControllerTests(unittest.TestCase):
         verifier = self.conn.execute("SELECT task_id FROM factory_workflow_stages WHERE kind='verify'").fetchone()[0]
         for stage_id in (verifier,):
             self.assertIn(cid, self.board.cards[stage_id]['body'])
-        self.assertIn(cid, self.board.cards[next(r['task_id'] for r in self.board.ready() if r['profile'] == 'ui-reviewer')]['body'])
+        self.assertIn(cid, self.board.cards[next(r['task_id'] for r in self.board.ready() if r['profile'] == 'ui-ux-reviewer')]['body'])
 
     def spec_conflict(self, cid, **extra):
-        return dict(spec_conflicts=[dict(constraint=cid, reason='Every fix for this finding needs a colour outside the palette', finding='ui-reviewer:F1')], **extra)
+        return dict(spec_conflicts=[dict(constraint=cid, reason='Every fix for this finding needs a colour outside the palette', finding='ui-ux-reviewer:F1')], **extra)
 
     def test_a_reviewer_reported_specification_conflict_stops_for_a_human_without_spending_repair_budget(self):
         cid = self.with_palette()
@@ -913,9 +913,9 @@ class ProjectControllerTests(unittest.TestCase):
         cid = self.with_palette()
         self.mixed(); self.review_round(art=False)
         check = self.conflict_check()
-        self.assertEqual(check['profile'], 'claude-reviewer')
+        self.assertEqual(check['profile'], 'code-reviewer')
         body = self.board.cards[check['task_id']]['body']
-        self.assertIn('ui-reviewer:F1', body)
+        self.assertIn('ui-ux-reviewer:F1', body)
         self.assertIn(cid, body)
         self.assertFalse([r for r in self.board.ready() if r['profile'] == 'fixer'])
         self.board.complete(check); self.tick()  # no genuine contradiction: the repair proceeds
@@ -1175,17 +1175,17 @@ class ProjectControllerTests(unittest.TestCase):
         self.board.complete(self.only('developer')); self.tick()
         self.board.complete(self.only('verifier')); self.tick()
         rows = {r['profile']: r for r in self.board.ready()}
-        self.assertEqual(set(rows), {'claude-reviewer', 'security-reviewer'})
+        self.assertEqual(set(rows), {'code-reviewer', 'security-reviewer'})
         self.board.complete(rows['security-reviewer'])
-        self.conn.execute("UPDATE tasks SET status='blocked' WHERE id=?", (rows['claude-reviewer']['task_id'],)); self.conn.commit()  # the worker blocked itself
+        self.conn.execute("UPDATE tasks SET status='blocked' WHERE id=?", (rows['code-reviewer']['task_id'],)); self.conn.commit()  # the worker blocked itself
         self.tick(); self.no_retro(); self.tick()
         self.assertEqual(self.state.read_root(self.conn, self.root)['phase'], 'blocked')
         count = lambda: self.conn.execute('SELECT COUNT(*) FROM factory_workflow_stages').fetchone()[0]
         before = count()
         self.controller.resume(self.conn, self.root, 'The reviewer tool is back', dict(retry_stage=True))
         self.tick()
-        fresh = self.only('claude-reviewer')  # nothing else is ready: no new verification, no second security review
-        self.assertEqual(fresh['evidence_retry'], rows['claude-reviewer']['evidence_retry'] + 1)
+        fresh = self.only('code-reviewer')  # nothing else is ready: no new verification, no second security review
+        self.assertEqual(fresh['evidence_retry'], rows['code-reviewer']['evidence_retry'] + 1)
         self.assertEqual(count(), before + 1)
         self.assertEqual(self.project()['stage_retries'], {fresh['stage_key'] + ':0': 1})
         self.board.complete(fresh); self.tick()
@@ -1196,7 +1196,7 @@ class ProjectControllerTests(unittest.TestCase):
         self.board.complete(self.only('developer')); self.tick()
         self.board.complete(self.only('verifier')); self.tick()
         rows = {r['profile']: r for r in self.board.ready()}
-        self.board.complete(rows['claude-reviewer'])
+        self.board.complete(rows['code-reviewer'])
         reviewer = rows['security-reviewer']  # the second reviewer stalls after the first was accepted, as in the live incident
         self.conn.execute("UPDATE tasks SET status='blocked' WHERE id=?", (reviewer['task_id'],)); self.conn.commit()
         self.tick(); self.no_retro(); self.tick()
@@ -1212,7 +1212,7 @@ class ProjectControllerTests(unittest.TestCase):
         self.board.complete(self.only('art-director')); self.tick()
         self.approve()
         self.architect([MIXED])
-        self.board.complete(self.only('claude-reviewer')); self.tick()
+        self.board.complete(self.only('code-reviewer')); self.tick()
         extra = dict(changed_files=changed_files) if changed_files is not None else {}
         self.board.complete(self.only('developer'), **extra); self.tick()
         self.board.complete(self.only('verifier')); self.tick()
@@ -1221,7 +1221,7 @@ class ProjectControllerTests(unittest.TestCase):
     def test_a_task_that_changed_only_the_style_bible_is_reviewed_without_the_art_reviewer(self):
         panel = self.style_task_reviewers(['art/style/STYLE.md', 'art/style/style.json', 'art/style/reference/look-D.png'])
         self.assertNotIn('art-reviewer', panel)
-        self.assertIn('ui-reviewer', panel)  # every other reviewer the task needs still reviews it
+        self.assertIn('ui-ux-reviewer', panel)  # every other reviewer the task needs still reviews it
         self.assertTrue(self.project()['work']['style_only'])
 
     def test_no_task_panel_ever_contains_the_art_reviewer_whatever_the_task_changed(self):
@@ -1307,7 +1307,7 @@ class ProjectControllerTests(unittest.TestCase):
         self.board.complete(self.only('artist')); self.tick()
         self.board.complete(self.only('verifier')); self.tick()
         for row in self.board.ready():
-            if row['profile'] == 'claude-reviewer':
+            if row['profile'] == 'code-reviewer':
                 self.board.complete(row, verdict='CHANGES_REQUIRED' if severity in ('HIGH', 'BLOCKER') else 'NO_BLOCKING_FINDINGS',
                                     findings=['F1|%s|AC1|%s|the texture is too gritty and the look differs from the reference' % (severity, path)])
             else:
@@ -1360,10 +1360,10 @@ class ProjectControllerTests(unittest.TestCase):
         png = lambda sev: f'F1|{sev}|AC1|Assets/a.png|looks off'
         verifier = lambda: SimpleNamespace(valid=True, kind='verify', metadata=dict(manifest_sha12='m', source_profile='verifier', ac_results={'AC1': 'pass'}, failed_checks=[], checks_failed=0,
                                                                               release_audit='PASS', verdict='PASS', findings=[], tool_incidents=[], blocked_tools=[]))
-        for profile, sev, blocks in (('claude-reviewer', 'MEDIUM', False), ('security-reviewer', 'MEDIUM', False), ('claude-reviewer', 'HIGH', True), ('art-reviewer', 'MEDIUM', True)):
+        for profile, sev, blocks in (('code-reviewer', 'MEDIUM', False), ('security-reviewer', 'MEDIUM', False), ('code-reviewer', 'HIGH', True), ('art-reviewer', 'MEDIUM', True)):
             decision = evaluate_cycle(writer(), [verifier(), reader(profile, png(sev))], None, 5, 0, dict(visual_final_only=True))
             self.assertEqual(decision.decision == 'repair', blocks, (profile, sev))
-        off = evaluate_cycle(writer(), [verifier(), reader('claude-reviewer', png('MEDIUM'))], None, 5, 0, dict())
+        off = evaluate_cycle(writer(), [verifier(), reader('code-reviewer', png('MEDIUM'))], None, 5, 0, dict())
         self.assertEqual(off.decision, 'repair')                                   # without the flag the old behaviour is unchanged
 
     def test_owned_paths_come_only_from_explicit_finding_files_and_fail_closed(self):
@@ -1646,7 +1646,7 @@ class ProjectControllerTests(unittest.TestCase):
     def test_a_reviewers_malformed_findings_are_still_rejected(self):
         self.plan(); self.board.complete(self.only('developer')); self.tick()
         self.board.complete(self.only('verifier')); self.tick()
-        reviewer = next(r for r in self.board.ready() if r['profile'] == 'claude-reviewer')
+        reviewer = next(r for r in self.board.ready() if r['profile'] == 'code-reviewer')
         self.board.complete(reviewer, verdict='CHANGES_REQUIRED', findings=['MEDIUM palette: not the schema'])
         self.tick()
         self.assertTrue(any('Invalid finding schema' in e['reason'] for e in self.project().get('orchestration_log', []) if e['kind'] == 'handoff_retry'))
@@ -1767,7 +1767,7 @@ class ProjectControllerTests(unittest.TestCase):
     def test_a_project_stopped_in_the_old_review_stage_is_approved_without_a_reviewer_once_review_is_off(self):
         self.start_planning(); self.architect()
         self.assertEqual(self.project()['mode'], 'plan_review')
-        self.only('claude-reviewer')  # the review card exists, nobody ran it
+        self.only('code-reviewer')  # the review card exists, nobody ran it
         self.review_off()
         self.tick()
         self.assertEqual(self.project()['mode'], 'tasks')
@@ -1788,7 +1788,7 @@ class ProjectControllerTests(unittest.TestCase):
         self.architect(ac_ids=['AC1', 'AC2'])
         self.assertEqual(self.project()['uncovered_acs'], ['AC2'])
         self.assertNotIn('1', self.project().get('plan_validation_retries', {}))  # accepted on the first submission, no correction round
-        review = self.board.cards[self.only('claude-reviewer')['task_id']]['body']
+        review = self.board.cards[self.only('code-reviewer')['task_id']]['body']
         self.assertIn('UNCOVERED ACCEPTANCE CRITERIA: no task states AC2', review)
         self.assertIn('BLOCKER finding that names its AC id', review)
         self.assertTrue(self.conn.execute("SELECT 1 FROM factory_workflow_events WHERE kind='plan_uncovered_acs'").fetchone())
@@ -1797,7 +1797,7 @@ class ProjectControllerTests(unittest.TestCase):
     def test_a_fully_covered_plan_adds_no_uncovered_note(self):
         self.start_planning(); self.architect()
         self.assertEqual(self.project()['uncovered_acs'], [])
-        self.assertNotIn('UNCOVERED', self.board.cards[self.only('claude-reviewer')['task_id']]['body'])
+        self.assertNotIn('UNCOVERED', self.board.cards[self.only('code-reviewer')['task_id']]['body'])
 
     def test_integration_states_each_uncovered_ac_with_its_plan_text(self):
         from factory_dashboard.project_controller import ProjectController
@@ -1879,7 +1879,7 @@ class ProjectControllerTests(unittest.TestCase):
         if original_text:
             Path(next(p for p in self.project()['plans'] if p['profile'] == 'architect')['path']).write_text(original_text)
         extra = dict(findings=findings, **({'finding_classes': classes} if classes else {}))
-        self.board.complete(self.only('claude-reviewer'), **extra); self.tick()
+        self.board.complete(self.only('code-reviewer'), **extra); self.tick()
 
     def correction_card(self):
         return next(r for r in self.board.ready() if r['stage_key'].startswith('project-plan-correction-g') and 'review' not in r['stage_key'])
@@ -2002,7 +2002,7 @@ class ProjectControllerTests(unittest.TestCase):
 
     def test_a_malformed_finding_classification_is_a_handoff_error_and_is_retried(self):
         self.start_planning(); self.architect()
-        self.board.complete(self.only('claude-reviewer'), findings=self.LOCAL, finding_classes={'F1': 'maybe'}); self.tick()
+        self.board.complete(self.only('code-reviewer'), findings=self.LOCAL, finding_classes={'F1': 'maybe'}); self.tick()
         self.assertEqual(self.project()['handoff_retries'], {'project-plan-review:0': 1})
 
     def test_new_project_director_plans_missing_bible_instead_of_requiring_preexisting_assets(self):

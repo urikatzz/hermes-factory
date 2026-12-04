@@ -12,7 +12,7 @@ from factory_dashboard.workflow_handoffs import StageResult
 from test_project_controller import CODE, NEEDS
 
 ART = 'art-reviewer:F2|HIGH|AC1|sprite.png|[similarity] 5% match to the reference, below 80%'
-UI = 'ui-reviewer:F1|MEDIUM|AC1|Assets/Scripts/Builder.cs:HealthBar|Health bar sits inside the ceiling band'
+UI = 'ui-ux-reviewer:F1|MEDIUM|AC1|Assets/Scripts/Builder.cs:HealthBar|Health bar sits inside the ceiling band'
 
 
 def waiver(**overrides):
@@ -45,7 +45,7 @@ class DecisionValidationTests(unittest.TestCase):
         self.assertTrue(waiver_for(ART.replace('AC1', 'AC1'), w))
         self.assertIsNone(waiver_for(ART.replace('|AC1|', '|AC2|'), w))
         self.assertIsNone(waiver_for(ART.replace('sprite.png', 'hero.png'), w))
-        self.assertIsNone(waiver_for(ART.replace('art-reviewer', 'claude-reviewer'), w))
+        self.assertIsNone(waiver_for(ART.replace('art-reviewer', 'code-reviewer'), w))
         self.assertIsNone(waiver_for(UI, w))
         self.assertEqual(finding_file(UI), 'Assets/Scripts/Builder.cs')
 
@@ -104,7 +104,7 @@ class GateWaiverTests(unittest.TestCase):
 
     def test_a_waiver_never_hides_other_blocking_findings(self):
         stored = normalize_decisions(dict(waivers=[waiver()]), 'n')['waivers']
-        decision = self.gate([ART, UI.replace('ui-reviewer', 'art-reviewer')], stored)
+        decision = self.gate([ART, UI.replace('ui-ux-reviewer', 'art-reviewer')], stored)
         self.assertEqual(decision.decision, 'repair')
         self.assertEqual(len(decision.blocking), 1)
 
@@ -148,7 +148,7 @@ class StructuredConstraintTests(unittest.TestCase):
         self.assertEqual(sorted(c['kind'] for c in constraints_of(project)), ['immutable', 'immutable', 'palette'])
 
     def test_only_non_mechanical_constraints_in_scope_are_relevant_to_a_finding(self):
-        finding = 'ui-reviewer:F1|MEDIUM|AC8|Assets/Scripts/Hud.cs:Bar|Low contrast'
+        finding = 'ui-ux-reviewer:F1|MEDIUM|AC8|Assets/Scripts/Hud.cs:Bar|Low contrast'
         unscoped = normalize_constraint(dict(kind='palette', colors=['#1C1C1F'], reason='Approved palette for the project'))
         scoped = normalize_constraint(dict(kind='layout', rules=['Bar stays top-left'], reason='Approved layout', paths=['Assets/Scripts/Hud.cs']))
         elsewhere = normalize_constraint(dict(kind='layout', rules=['Menu stays centred'], reason='Approved menu layout', paths=['Assets/Menu/*']))
@@ -212,7 +212,7 @@ class PlanCorrectionPolicyTests(unittest.TestCase):
         self.assertEqual(missing_baseline_tokens('no hashes here', 'anything'), [])
 
     def test_finding_ids_and_the_decision_field(self):
-        self.assertEqual((finding_id('claude-reviewer:F12|MEDIUM|AC1|x|y'), finding_id('F3|LOW|-|x|y')), ('F12', 'F3'))
+        self.assertEqual((finding_id('code-reviewer:F12|MEDIUM|AC1|x|y'), finding_id('F3|LOW|-|x|y')), ('F12', 'F3'))
         self.assertEqual(normalize_decisions(dict(plan_correction=['F2', 'F1', 'F1']), 'n')['plan_correction'], ['F1', 'F2'])
         for bad in ('F1', ['f1'], ['F1', 7], ['AC1'], ['F' + '9' * 5]):
             with self.subTest(bad=bad), self.assertRaises(ConfigurationError):

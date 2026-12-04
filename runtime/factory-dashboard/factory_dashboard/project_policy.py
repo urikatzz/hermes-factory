@@ -7,7 +7,7 @@ V2_PROFILES = (
     'factory-orchestrator', 'architect', 'developer', 'fixer',
     'art-director', 'artist', 'art-reviewer',
     'audio-director', 'sound-designer',
-    'claude-reviewer', 'security-reviewer', 'ui-reviewer',
+    'code-reviewer', 'security-reviewer', 'ui-ux-reviewer',
     'verifier', 'factory-retro',
 )
 DOMAINS = ('art', 'audio', 'ui', 'ux')
@@ -15,10 +15,10 @@ DOMAINS = ('art', 'audio', 'ui', 'ux')
 MAX_REPLANS = 2
 REPAIR_OWNERS = {'developer': 'fixer', 'artist': 'artist', 'sound-designer': 'sound-designer'}
 # Reviewers whose discipline a specialist repair changes. Audio has no specialist reviewer: code reviewers read its recipes.
-REPAIR_REVIEWERS = {'fixer': ('claude-reviewer', 'security-reviewer', 'qa-tester'),
-                    'artist': ('art-reviewer',), 'sound-designer': ('claude-reviewer',)}
+REPAIR_REVIEWERS = {'fixer': ('code-reviewer', 'security-reviewer', 'qa-tester'),
+                    'artist': ('art-reviewer',), 'sound-designer': ('code-reviewer',)}
 # The one code reviewer. Its model is whatever the operator sets on this profile; the id stays for existing profiles and runs.
-CODE_REVIEWER = 'claude-reviewer'
+CODE_REVIEWER = 'code-reviewer'
 
 
 def validate_scope(scope):
@@ -37,8 +37,8 @@ def review_profiles(needs):
     """The one code reviewer and the security reviewer on every task, plus the specialists the task needs."""
     validate_scope(needs)
     profiles = [CODE_REVIEWER, 'security-reviewer']
-    # One UI/UX reviewer (profile id ui-reviewer) covers both the ui and the ux need.
-    profiles += [*(['ui-reviewer'] if needs['ui'] or needs['ux'] else []), *(['art-reviewer'] if needs['art'] else [])]
+    # One UI/UX reviewer (profile id ui-ux-reviewer) covers both the ui and the ux need.
+    profiles += [*(['ui-ux-reviewer'] if needs['ui'] or needs['ux'] else []), *(['art-reviewer'] if needs['art'] else [])]
     return list(dict.fromkeys(profiles))
 
 
@@ -82,7 +82,7 @@ def scope_additions(value, scope):
 
 def rereview_profiles(panel, findings, repairs):
     """After a repair: reviewers who raised blocking findings plus those covering the repaired discipline."""
-    wanted = {f.split(':', 1)[0] for f in findings if re.match(r'[a-z]+-reviewer:F[0-9]+\|', f)}
+    wanted = {f.split(':', 1)[0] for f in findings if re.match(r'[a-z]+(?:-[a-z]+)*-reviewer:F[0-9]+\|', f)}
     for profile in repairs:
         wanted.update(REPAIR_REVIEWERS[profile])
     return [p for p in panel if p in wanted]
@@ -279,7 +279,7 @@ _HASH_TOKEN = re.compile(r'\b[0-9a-f]{8,64}\b')
 
 
 def finding_id(finding):
-    """'claude-reviewer:F2|MEDIUM|...' or 'F2|MEDIUM|...' -> 'F2'."""
+    """'code-reviewer:F2|MEDIUM|...' or 'F2|MEDIUM|...' -> 'F2'."""
     head = finding.split('|', 1)[0]
     return head.split(':', 1)[-1].strip()
 

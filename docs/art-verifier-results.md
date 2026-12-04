@@ -22,11 +22,11 @@ Left as is: a broken bible in a repo whose only art is JSON text is not flagged.
 
 ## Install
 
-- A backup was taken first: `~/.hermes/backups/pre-art-reviewer-<timestamp>.tgz` (ui-reviewer profile and factory-skills).
+- A backup was taken first: `~/.hermes/backups/pre-art-reviewer-<timestamp>.tgz` (ui-ux-reviewer profile and factory-skills).
 - The skill is installed at `~/.hermes/factory-skills/worker/art-review`.
-- The `art-reviewer` profile was cloned from ui-reviewer, with `hermes_otel` and `factory-models` plugins as on other profiles and `dispatch_in_gateway: false`.
+- The `art-reviewer` profile was cloned from ui-ux-reviewer, with `hermes_otel` and `factory-models` plugins as on other profiles and `dispatch_in_gateway: false`.
 - The profile is not in the root dispatch roster or any workflow template.
-- The model is `anthropic` / `claude-sonnet-5-5`. The Copilot/Gemini setting copied from ui-reviewer returned HTTP 403 "not licensed to use Copilot". The previous config is kept as `config.yaml.pre-model`, and the Copilot `auth.json` is moved aside as `auth.json.copilot-unused`.
+- The model is `anthropic` / `claude-sonnet-5-5`. The Copilot/Gemini setting copied from ui-ux-reviewer returned HTTP 403 "not licensed to use Copilot". The previous config is kept as `config.yaml.pre-model`, and the Copilot `auth.json` is moved aside as `auth.json.copilot-unused`.
 
 Incident: the first `hermes chat` call completed a pending Hermes update (v0.21.7 → v0.22.2) and stopped the gateway. The gateway was restarted with the user's approval. launchd cannot load it on this macOS (`launchctl` exit 5), so it runs as a detached process without auto-start or auto-restart. Other Copilot-backed factory profiles are likely affected by the same 403.
 

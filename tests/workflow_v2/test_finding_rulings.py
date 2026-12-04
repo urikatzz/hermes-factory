@@ -11,22 +11,22 @@ from factory_dashboard.workflow_gate import evaluate_cycle
 from factory_dashboard.workflow_handoffs import StageResult
 
 META = 'Assets/Art/Room01/door-open.png.meta'
-PIVOT_F2 = 'claude-reviewer:F2|HIGH|AC3|' + META + ':136-137|Sprite-level pivot stored (0,0); the sprite will not be centred'
-PIVOT_F1 = 'claude-reviewer:F1|HIGH|AC3|' + META + ':140 (also wall-backdrop meta)|Stored sprite pivot (0,0) contradicts the importer spritePivot (0.5,0.5)'
-PIVOT_REPHRASED = 'claude-reviewer:F4|BLOCKER|AC3|' + META + '|The alignment data leaves the door anchored at its corner'
-NEW_DEFECT = 'claude-reviewer:F3|HIGH|AC3|' + META + ':12|Texture compression is set to uncompressed RGBA32, doubling memory'
-OTHER_FILE = 'claude-reviewer:F1|HIGH|AC3|Assets/Art/Room01/platform.png.meta:136|Sprite-level pivot stored (0,0)'
+PIVOT_F2 = 'code-reviewer:F2|HIGH|AC3|' + META + ':136-137|Sprite-level pivot stored (0,0); the sprite will not be centred'
+PIVOT_F1 = 'code-reviewer:F1|HIGH|AC3|' + META + ':140 (also wall-backdrop meta)|Stored sprite pivot (0,0) contradicts the importer spritePivot (0.5,0.5)'
+PIVOT_REPHRASED = 'code-reviewer:F4|BLOCKER|AC3|' + META + '|The alignment data leaves the door anchored at its corner'
+NEW_DEFECT = 'code-reviewer:F3|HIGH|AC3|' + META + ':12|Texture compression is set to uncompressed RGBA32, doubling memory'
+OTHER_FILE = 'code-reviewer:F1|HIGH|AC3|Assets/Art/Room01/platform.png.meta:136|Sprite-level pivot stored (0,0)'
 
 
 def ruling(**overrides):
-    return {**dict(task='scene-env-wiring', ac='AC3', paths=[META], source='claude-reviewer', claim=['pivot', 'alignment'],
+    return {**dict(task='scene-env-wiring', ac='AC3', paths=[META], source='code-reviewer', claim=['pivot', 'alignment'],
                    verdict='false_positive', reason='Alignment 0 is Center; Unity ignores the stored pivot unless alignment is Custom (9)',
                    evidence=[dict(kind='test', ref='Room01PresentationTests.SavedScene_PaintedSpritesHaveCentredPivot',
                                   summary='EditMode 6/6 passed; sprite.pivot == rect/2 on the loaded sprites')],
                    watch=['Assets/Tests/Room01PresentationTests.cs']), **overrides}
 
 
-def result(findings, profile='claude-reviewer'):
+def result(findings, profile='code-reviewer'):
     return StageResult(True, '', 'review', 1, dict(verdict='CHANGES_REQUIRED' if findings else 'NO_BLOCKING_FINDINGS', manifest_sha12='abcdef123456',
                                                     source_profile=profile, findings=[f.split(':', 1)[1] for f in findings]))
 
@@ -80,7 +80,7 @@ class RulingTests(unittest.TestCase):
     def test_a_ruling_is_scoped_to_its_task_files_and_reviewer(self):
         self.assertEqual(self.gate([PIVOT_F1], task='other-task').decision, 'human_review')
         self.assertEqual(self.gate([OTHER_FILE]).decision, 'human_review')
-        other = evaluate_cycle(WRITER, [VERIFIER, result([PIVOT_F1.replace('claude-reviewer', 'security-reviewer')], 'security-reviewer')], None, 3, 3,
+        other = evaluate_cycle(WRITER, [VERIFIER, result([PIVOT_F1.replace('code-reviewer', 'security-reviewer')], 'security-reviewer')], None, 3, 3,
                                dict(task_id='scene-env-wiring', rulings=self.project['rulings']))
         self.assertEqual(other.decision, 'human_review')
 

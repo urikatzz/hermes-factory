@@ -614,17 +614,17 @@ class ReferenceWorkflowTests(ReferenceFlow):
     def test_a_traced_plan_reaches_a_plan_reviewer_who_must_open_the_reference_too(self):
         self.approved_director()
         self.architect([self.visual_task()])
-        reviewer = self.only('claude-reviewer')
+        reviewer = self.only('code-reviewer')
         body = self.board.cards[reviewer['task_id']]['body']
         self.assertIn('Reference audit (mandatory)', body)
         self.assertIn('open every approved reference image yourself', body)
         self.board.complete(reviewer)
         self.tick()
-        _, context = self.rejection('claude-reviewer')
+        _, context = self.rejection('code-reviewer')
         self.assertIn('Reference inspection rejected', context['previous_handoff_rejected']['reason'])
 
     def test_a_profile_that_cannot_open_images_never_gets_the_visual_stage(self):
-        self.vision(['art-director', 'claude-reviewer', 'art-reviewer'], blind=['architect'])
+        self.vision(['art-director', 'code-reviewer', 'art-reviewer'], blind=['architect'])
         self.approved_director()
         self.assertIn('Visual capability missing', self.terminal()['reason'])
         self.assertIn('architect cannot inspect', self.terminal()['reason'])

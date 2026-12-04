@@ -22,7 +22,7 @@ Export a credential-free catalog using an interpreter with the installed Hermes 
 /path/to/hermes/python scripts/export_factory_model_catalog.py \
   --hermes-source /path/to/hermes-agent \
   --profile architect --profile developer --profile codex-reviewer \
-  --profile claude-reviewer --profile verifier --profile factory-orchestrator \
+  --profile code-reviewer --profile verifier --profile factory-orchestrator \
   --output /private/tmp/hermes-timeline-preview/catalog.json
 
 python3 scripts/serve_factory_dashboard.py \

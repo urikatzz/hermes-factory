@@ -19,9 +19,9 @@ else:
 if not root:
     sys.exit("no factory job found")
 
-WHO = {"architect": "architect", "developer": "developer", "verifier": "verifier", "claude-reviewer": "code-reviewer",
+WHO = {"architect": "architect", "developer": "developer", "verifier": "verifier", "code-reviewer": "code-reviewer",
        "security-reviewer": "security reviewer", "qa-tester": "QA tester",
-       "ui-reviewer": "UI/UX reviewer", "factory-orchestrator": "orchestrator"}
+       "ui-ux-reviewer": "UI/UX reviewer", "factory-orchestrator": "orchestrator"}
 VERDICT = {"PASS": "passed", "FAIL": "FAILED", "DONE": "done", "BLOCKED": "BLOCKED", "NO_BLOCKING_FINDINGS": "no blocking problems",
            "CHANGES_REQUIRED": "asked for changes"}
 

@@ -9,7 +9,7 @@
         "model": "synthetic-model",
         "provider": "test-provider"
       },
-      "claude-reviewer": {
+      "code-reviewer": {
         "effort": "medium",
         "model": "synthetic-model",
         "provider": "test-provider"
@@ -57,7 +57,7 @@
           "instructions": "",
           "key": "review",
           "kind": "review",
-          "profile": "claude-reviewer"
+          "profile": "code-reviewer"
         }
       ],
       "revision": 1,
@@ -83,7 +83,7 @@
     {
       "manifest_sha12": "aaaaaaaaaaaa",
       "outcome": "completed",
-      "profile": "claude-reviewer",
+      "profile": "code-reviewer",
       "run_id": "review-run-candidate-bug-1",
       "task_id": "review-candidate-bug-1",
       "verdict": "NO_BLOCKING_FINDINGS"

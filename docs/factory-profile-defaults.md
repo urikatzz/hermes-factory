@@ -23,7 +23,7 @@ Rules learned the hard way:
 | art-reviewer | anthropic | claude-sonnet-5-5 | low | worker |
 | artist | openai-codex | gpt-6-luna | medium | worker |
 | audio-director | anthropic | claude-sonnet-5-5 | medium | worker |
-| claude-reviewer | anthropic | claude-sonnet-5-5 | low | worker |
+| code-reviewer | anthropic | claude-sonnet-5-5 | low | worker |
 | developer | anthropic | claude-sonnet-5-5 | medium | worker |
 | factory-orchestrator | openai-codex | gpt-6-astra | medium | orchestrator, worker |
 | factory-retro | anthropic | claude-sonnet-5-5 | low | worker |
@@ -32,7 +32,7 @@ Rules learned the hard way:
 | security-reviewer | anthropic | claude-sonnet-5-5 | low | worker |
 | sound-designer | openai-codex | gpt-6-luna | medium | worker |
 | trailz | llamacpp | Qwen3-8B-Q4_K_M | low | - |
-| ui-reviewer | anthropic | claude-sonnet-5-5 | low | worker |
+| ui-ux-reviewer | anthropic | claude-sonnet-5-5 | low | worker |
 | verifier | anthropic | claude-sonnet-5-5 | low | worker |
 
 ## Automatic recovery

@@ -117,7 +117,7 @@
 <text x="504" y="1483" class="small">Correctness and design · model you choose</text>
 <text x="800" y="1459" class="name">security-reviewer</text>
 <text x="800" y="1483" class="small">Security boundaries and risks</text>
-<text x="504" y="1534" class="name">ui-reviewer</text>
+<text x="504" y="1534" class="name">ui-ux-reviewer</text>
 <text x="504" y="1558" class="small">UI/UX: layout and user flows, when relevant</text>
 <text x="800" y="1534" class="name">art-reviewer</text>
 <text x="800" y="1558" class="small">Jev score ≥ 80% first, then director intent</text>

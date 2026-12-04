@@ -10,9 +10,9 @@ def variant(identifier='baseline'):
     return dict(id=identifier, workflow=dict(template_id='fixture', revision=1, name='Fixture',
         description='', task_type='bug', prepare=stage('prepare','architect'),
         implement=stage('implement','developer'), repair=stage('repair','fixer'),
-        verify=stage('verify','verifier'), reviewers=[stage('review','claude-reviewer')], max_repairs=3),
+        verify=stage('verify','verifier'), reviewers=[stage('review','code-reviewer')], max_repairs=3),
         roles={p: dict(provider='test-provider', model='synthetic-model', effort='medium')
-               for p in ('architect','developer','fixer','verifier','claude-reviewer')})
+               for p in ('architect','developer','fixer','verifier','code-reviewer')})
 
 
 def trial(root, taskset, trial_id='1', variant_id='baseline', case_id='bug'):
@@ -23,7 +23,7 @@ def trial(root, taskset, trial_id='1', variant_id='baseline', case_id='bug'):
     (source / 'solution.py').write_text('def answer():\n    return 42\n')
     manifest = source_manifest(source)
     run_id = f'writer-{prefix}'
-    reviewer = dict(profile='claude-reviewer', task_id='review-'+prefix, run_id='review-run-'+prefix,
+    reviewer = dict(profile='code-reviewer', task_id='review-'+prefix, run_id='review-run-'+prefix,
                     outcome='completed', verdict='NO_BLOCKING_FINDINGS', manifest_sha12='a'*12)
     writer = dict(profile='developer', task_id='write-'+prefix, run_id=run_id,
                   outcome='completed', verdict='DONE', manifest_sha12='a'*12)

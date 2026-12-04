@@ -21,7 +21,7 @@ class ArtReviewFlow(ReferenceFlow):
         """The asset task passes its technical checks and completes. No art reviewer is ever scheduled for it: nobody visually reviews an individual asset."""
         self.approved_director()
         self.architect([self.visual_task(owner='artist')])
-        self.finish(self.only('claude-reviewer'), 'Plan reviewed against the reference.', document='PLAN-REVIEW.md')
+        self.finish(self.only('code-reviewer'), 'Plan reviewed against the reference.', document='PLAN-REVIEW.md')
         self.board.complete(self.only('artist'))
         self.tick()
         self.board.complete(self.only('verifier'))
@@ -89,7 +89,7 @@ class ArtReviewerTests(ArtReviewFlow):
     def test_artist_cards_carry_the_fit_mode_rules(self):
         self.approved_director()
         self.architect([self.visual_task(owner='artist')])
-        self.finish(self.only('claude-reviewer'), 'Plan reviewed against the reference.', document='PLAN-REVIEW.md')
+        self.finish(self.only('code-reviewer'), 'Plan reviewed against the reference.', document='PLAN-REVIEW.md')
         card = self.board.cards[self.only('artist')['task_id']]['body']
         for text in ('Fit mode (required for every asset you fit)', '--coverage opaque', 'Full-bleed art', 'TOOL-MODE error', 'metadata.tool_defect', 'run it with',
                      'No one reviews or scores an individual asset visually', 'nothing here is blocked because an asset looks different', 'one final review of the complete',

@@ -88,7 +88,7 @@ assert len({MANAGED, *RELEASED}) == 7
 
 
 # The inspecting roles, plus both possible plan reviewers and the other visual reviewers.
-VISION_PROFILES = (*INSPECTING_PROFILES, 'claude-reviewer', 'codex-reviewer', 'ui-reviewer', 'verifier')
+VISION_PROFILES = (*INSPECTING_PROFILES, 'code-reviewer', 'codex-reviewer', 'ui-ux-reviewer', 'verifier')
 
 
 def digest(data):

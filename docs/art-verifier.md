@@ -21,7 +21,7 @@ Copies the bible and the given paths to a private temporary directory, runs the 
 ## Install
 
     sh scripts/install_art_review.sh
-    hermes profile create art-reviewer --clone-from ui-reviewer --no-alias \
+    hermes profile create art-reviewer --clone-from ui-ux-reviewer --no-alias \
       --description "Independent art reviewer: checks sprites, 3D models and game text against the repo style bible."
     cp ~/.hermes/factory-skills/worker/art-review/SOUL.md ~/.hermes/profiles/art-reviewer/SOUL.md
 
