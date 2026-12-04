@@ -1,0 +1,1 @@
+{ "name": "Factory.QA.Editor", "rootNamespace": "Factory.QA.Editor", "references": ["Factory.QA", "Unity.Pipeline", "Unity.Pipeline.Attributes"], "includePlatforms": ["Editor"], "autoReferenced": false }

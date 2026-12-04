@@ -1,10 +1,10 @@
 # Factory QA tester (Unity CLI)
 
-Status: spec with a working reference implementation in the `snake-qa` repo (`~/orca/projects/snake-qa`: `Packages/com.factory.qahook`, `Assets/Tests/QA`, `tools/qa_smoke.sh`, `tools/qa_explore.py`). Driving is **Unity CLI only** (`unity command`, `unity test`, `unity status`); no MCP.
+Status: wired into the Factory controller (opt-in, see section 6), with a working reference implementation in the `snake-qa` repo (`~/orca/projects/snake-qa`: `Packages/com.factory.qahook`, `Assets/Tests/QA`, `tools/qa_smoke.sh`, `tools/qa_explore.py`). Driving is **Unity CLI only** (`unity command`, `unity test`, `unity status`); no MCP.
 
 ## Goal
 
-Every Unity game the Factory builds can be play-tested by an agent: deterministic checks against the GDD's acceptance criteria, a live smoke run, and optional goal-driven exploration. Failures become bug cards with reproducible evidence.
+Every Unity game the Factory builds can be play-tested by an agent: deterministic checks against the GDD's acceptance criteria, a live smoke run, and optional goal-driven exploration. Failures become review findings with reproducible evidence that the Factory repair loop fixes.
 
 ## 1. QAHook package (added to every game)
 
@@ -77,15 +77,23 @@ Every call pins `--project-path <proj>` (one Editor per worktree). CLI options (
 ## 4. Outputs and board integration
 
 - `qa/report.json` (`factory-qa-report/v1`): per check pass/fail, seed, input log, state diffs, screenshot paths, JUnit path, engine version.
-- Every failure opens a `bug` card linked to the feature card, carrying seed + input log (enough to replay with `qa reset` + the same `qa input` sequence).
+- Every failure is a review finding against the responsible file, carrying seed + input log (enough to replay with `qa reset` + the same `qa input` sequence).
 - Human rulings use the existing scoped finding rulings (`won't fix`, `expected`).
 - Screenshots from the smoke run can feed the existing scene-similarity gate against `docs/references.json`.
 
 ## 5. Card shape
 
-`qa` card: depends on the build/integration card; inputs `project_dir`, `qa/checks.json`, `tier` (`deterministic` | `smoke` | `explore`); done when `qa/report.json` exists and every failure has a bug card.
+There is no separate `qa` card type: the QA tester runs as a review stage of the final integration task (section 6). It runs all three tiers, retains `qa/report.json` and the screenshots, and reports each defect as a review finding; the Factory's repair loop, not a bug card, takes it from there.
 
-## 6. Infrastructure prerequisites (found in the reference run)
+## 6. How it runs in the Factory
+
+- **Opt-in per run.** The root card header line `QA_TESTER: yes` turns it on. Runs without it, and runs already in progress, are unchanged.
+- **Unity only.** The controller checks that PROJECT_DIR (or a folder one level below it) has `ProjectSettings/ProjectVersion.txt` (`project_policy.unity_project`).
+- **Final integration only.** No small task is play-tested. The integration developer gets `INTEGRATION_QA`: install `com.unity.pipeline` and the QA hook (copied from `~/.hermes/factory-skills/worker/unity-qa/qahook`), implement the contract, support `pause`/`resume`/`tick`.
+- **A reviewer like the others.** `qa-tester` is a `review` profile in the integration panel, with the `unity-qa` skill and the `QA_TESTER` card instructions. Its findings name the responsible source file, so code findings route to the fixer, and a fixer repair re-runs the QA tester (`REPAIR_REVIEWERS`). Tool gaps go to `tool_incidents` and block, never pass.
+- **Setup.** `scripts/install_unity_qa.sh` installs the skill, `SOUL.md` and the hook package. The `qa-tester` Hermes profile and a `qa-tester` role in the Factory model defaults must exist, or a run that opts in fails when the stage card is resolved.
+
+## 7. Infrastructure prerequisites (found in the reference run)
 
 - `com.unity.pipeline` downloads only with a signed-in Unity account (`unity auth status`). Signed out, package resolution fails, the hook's Editor assembly does not compile, and the Editor offers Safe Mode. The Factory checks `unity auth status` before creating or opening a game project and blocks with a clear message if the session expired.
 - After the package is added to an open Editor, its server starts only after the Editor refreshes, which needs window focus; `unity close` can be blocked by a save dialog. For unattended runs, add the package **before** the first open (`unity pipeline install` then `unity open`), and do the QA in an Editor the Factory opened itself.

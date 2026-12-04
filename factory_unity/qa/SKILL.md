@@ -1,11 +1,11 @@
 ---
 name: unity-qa
-description: Play-test a Factory Unity game with the Unity CLI (never MCP) - run the GDD acceptance checks, a live smoke run and optional exploration, then file bug cards with reproducible evidence. Project-agnostic.
+description: Play-test a Factory Unity game with the Unity CLI (never MCP) - run the GDD acceptance checks, a live smoke run and optional exploration, then report review findings with reproducible evidence. Project-agnostic.
 ---
 
 # Unity QA tester
 
-Spec: `docs/factory-qa-tester.md`. You test; you do not fix. Every failure becomes a bug card with a seed, an input log and evidence.
+Spec: `docs/factory-qa-tester.md`. You test; you do not fix. Every failure becomes a review finding (F1|HIGH|AC3|<responsible file>|...) with a seed, an input log and evidence.
 
 Rules:
 - Drive Unity only with the `unity` CLI. Pass `--project-path P` on **every** call; parse stdout only (`2>err.txt`). `qa` commands return a JSON string: decode twice.
@@ -36,12 +36,12 @@ unity command job wait --project-path P -- --condition '{"member":"UnityEngine.T
 Timeout on the frame wait = frozen game → bug. Wait ~1.5 s with no input: the game must not have progressed or failed on its own. Then `qa state`, `qa errors`, `capture game_view -- --source camera --output-path qa/shots/<n>.png` (camera, not screen: screen stretches to the docked Game view). Fail on exceptions, NaN, out-of-bounds player, fps below floor.
 
 ## 3. Exploration tier (only when the card says `tier: explore`)
-`qa cheat -- --name pause`, then loop `qa state → pick action → qa input → qa cheat -- --name tick --args n=1` toward the GDD goals on the card. Log every action with its step. No progress for a bounded number of ticks = soft-lock → bug. Reference: `tools/qa_explore.py` in snake-qa.
+`qa cheat -- --name pause`, then loop `qa state → pick action → qa input → qa cheat -- --name tick --args n=1` toward the GDD goals on the card. Log every action with its step. No progress for a bounded number of ticks = soft-lock → bug. Reference: `tools/qa_explore.py` in snake-qa. The QA hook package the game must contain is `qahook/` beside this file.
 
 ## 4. Teardown (always, even after failure)
 `editor.playmode stop`, `editor set_auto_tick -- --enabled false`, `editor.playmode set_run_in_background -- --enabled false`. Run it in a `finally`; a teardown error must not hide the original one.
 
 ## 5. Output
-Write `qa/report.json` (`factory-qa-report/v1`). Each bug card: linked feature card, check id, seed, input log, state before/after, screenshot paths, the JUnit/console excerpt. Done when the report exists and every failure has a card.
+Write `qa/report.json` (`factory-qa-report/v1`). Each finding names the responsible source file and AC, and the report carries its check id, seed, input log, state before/after, screenshot paths, the JUnit/console excerpt. Done when the report exists and every failure is a finding; tool gaps go to tool_incidents.
 
 A timed-out command, an Editor that never reaches ready, or one that quits: report what you ran and what failed; do not loop retries or switch Editors.

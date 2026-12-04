@@ -15,7 +15,7 @@ DOMAINS = ('art', 'audio', 'ui', 'ux')
 MAX_REPLANS = 2
 REPAIR_OWNERS = {'developer': 'fixer', 'artist': 'artist', 'sound-designer': 'sound-designer'}
 # Reviewers whose discipline a specialist repair changes. Audio has no specialist reviewer: code reviewers read its recipes.
-REPAIR_REVIEWERS = {'fixer': ('claude-reviewer', 'codex-reviewer', 'security-reviewer'),
+REPAIR_REVIEWERS = {'fixer': ('claude-reviewer', 'codex-reviewer', 'security-reviewer', 'qa-tester'),
                     'artist': ('art-reviewer',), 'sound-designer': ('claude-reviewer', 'codex-reviewer')}
 
 
@@ -38,6 +38,19 @@ def review_profiles(needs, selected=(), second_opinion=False):
     profiles = [*(code if second_opinion else code[:1]), 'security-reviewer']
     profiles += [p for domain, p in [('ux', 'ux-reviewer'), ('ui', 'ui-reviewer'), ('art', 'art-reviewer')] if needs[domain]]
     return list(dict.fromkeys(profiles))
+
+
+def unity_project(project_dir):
+    """True when PROJECT_DIR, or a folder one level below it, is a Unity project (has ProjectSettings/ProjectVersion.txt)."""
+    from pathlib import Path
+    if not project_dir:
+        return False
+    root = Path(project_dir)
+    try:
+        return (root / 'ProjectSettings' / 'ProjectVersion.txt').is_file() or any(
+            (child / 'ProjectSettings' / 'ProjectVersion.txt').is_file() for child in root.iterdir() if child.is_dir() and not child.name.startswith('.'))
+    except OSError:
+        return False
 
 
 def blocking_findings(findings):

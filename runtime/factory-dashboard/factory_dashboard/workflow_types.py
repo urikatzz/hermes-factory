@@ -7,7 +7,7 @@ CAPABILITIES = {
     'fixer': ('prepare', 'implement', 'repair'),
     'claude-reviewer': ('review',), 'codex-reviewer': ('review',),
     'security-reviewer': ('review',), 'ux-reviewer': ('review',),
-    'ui-reviewer': ('review',), 'verifier': ('verify',),
+    'ui-reviewer': ('review',), 'qa-tester': ('review',), 'verifier': ('verify',),
     'art-director': ('prepare',), 'artist': ('implement', 'repair'), 'art-reviewer': ('review',),
     'audio-director': ('prepare',), 'sound-designer': ('implement', 'repair'),
     'factory-orchestrator': ('prepare',), 'factory-retro': ('prepare',),

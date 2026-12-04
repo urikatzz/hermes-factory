@@ -85,6 +85,24 @@ Scan adjudication: PROJECT_CONTEXT.explained_scan_candidates lists lines of plan
 scan-adjudication.json: {"schema":"factory-scan-adjudication/v1","adjudications":[{"id":"<id>","verdict":"contradiction"|"benign"|"ambiguous","quote":"<15+ characters of the flagged text>",
 "rationale":"<40+ characters, judged against the approved image and the surrounding text>"}]}. A contradiction also needs a BLOCKER/HIGH finding naming the id; ambiguous goes to the human.'''
 
+INTEGRATION_QA = '''This run has a QA tester. Make the game testable before you finish: add the com.unity.pipeline package (`unity pipeline install
+--project-path <unity project>`) and the Factory QA hook package com.factory.qahook (copy the folder ~/.hermes/factory-skills/worker/unity-qa/qahook to <unity project>/Packages/com.factory.qahook if the project lacks it).
+Every gameplay object that holds player-visible state implements Factory.QA.IQAStateProvider and registers with QARegistry; player input goes
+through one method that also implements Factory.QA.IQAActionSink, and that sink supports the cheats pause, resume and tick n=N (advance N logic steps).
+Use QARegistry.Rng for gameplay randomness. A game that only starts on the first input must not advance or fail before it.
+'''
+
+QA_TESTER = '''You are the QA tester: play the integrated Unity game and try to prove it does not work. Follow the unity-qa skill; drive Unity only through the
+`unity` CLI (never MCP, never by editing scene, prefab or asset files), and pass --project-path PROJECT_DIR on every call.
+Run, in order: preconditions, the deterministic tier (PlayMode tests for every TASK acceptance ID that describes behaviour), the live smoke tier
+(the game advances, does not progress or fail before the first input, no exceptions), then exploration with the game paused and stepped one tick at a time.
+Always restore the Editor in a finally (playmode stop, set_auto_tick --enabled false, set_run_in_background --enabled false).
+Report each defect as a finding against the source file responsible, e.g. F1|HIGH|AC3|Assets/Scripts/Player.cs|snake dies before the first input (seed 42, steps: ...),
+with the seed and input log needed to reproduce it. Retain qa/report.json and the screenshots as artifacts.
+A game without the QA hook (no `qa` command group) is a finding against the integration (BLOCKER, path Packages/manifest.json), not a pass.
+An Editor that will not start, a signed-out Unity account or an unreachable Pipeline server is a tool gap: report it in tool_incidents, never as a pass.
+'''
+
 APPROVED_COMPARISON = '''Approved-reference comparison. Judge the real rendered result against the ORIGINAL approved reference images (never against a factory mockup),
 requirement by requirement. No per-asset similarity score exists here: an isolated sprite is never scored against the reference scene. In comparison.json add "references":[{"id":"<ref id>","sha256":"<sha256>"}]
 for every approved reference, and one criterion per approved requirement whose "rule" starts with its V id (for example "V2: ..."), with expected = what the
@@ -306,4 +324,6 @@ def project_card(definition, stage, cycle, context, inputs, project, task=None):
         card['skills'].append('art-production' if stage.profile == 'artist' else 'audio-production')
     if stage.profile == 'art-reviewer':
         card['skills'].append('art-review')
+    if stage.profile == 'qa-tester':
+        card['skills'].append('unity-qa')
     return card

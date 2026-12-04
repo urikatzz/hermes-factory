@@ -96,6 +96,7 @@ sh scripts/install_art_review.sh
 sh scripts/install_art_production.sh
 sh scripts/install_audio_review.sh
 sh scripts/install_audio_production.sh
+sh scripts/install_unity_qa.sh
 ```
 
 The default destination is `~/.hermes/factory-skills/worker`. Set `HERMES_FACTORY_SKILLS` to use another worker-skill directory. Installers refuse to overwrite an existing destination.
@@ -297,6 +298,6 @@ Additional suites are in `tests/production`, `tests/factory_art_type`, `tests/fa
 - [Factory dashboard snapshots](docs/factory-dashboard.md)
 - [Timeline controls](docs/factory-timeline-controls.md)
 - [PR writer behavior](docs/factory-pr-writer.md)
-- [QA tester (Unity CLI)](docs/factory-qa-tester.md): a QA agent that plays and checks a Unity game through the Unity CLI. The worker skill card is [`factory_unity/qa/SKILL.md`](factory_unity/qa/SKILL.md); it is not installed by any script yet. The reference implementation is the separate `snake-qa` repository.
+- [QA tester (Unity CLI)](docs/factory-qa-tester.md): a QA agent that plays and checks a Unity game through the Unity CLI. It joins the final integration panel of a Unity game when the request header has `QA_TESTER: yes`. Install the skill, its role text and the QA hook package with `scripts/install_unity_qa.sh`; the `qa-tester` profile and its model default must also exist. The reference implementation is the separate `snake-qa` repository.
 
 Some operational guides reference scripts in the owning Hermes home or a separate dashboard worktree. Retained artifacts and reports record particular rollouts rather than the current state of a running Factory.

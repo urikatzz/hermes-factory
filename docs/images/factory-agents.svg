@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1200" height="2346" viewBox="0 0 1200 2346" role="img" aria-labelledby="title desc">
 <title id="title">Hermes Factory project and task workflow</title>
-<desc id="desc">Orchestrator selects relevant art and audio directors, then the architect consumes their plans and decomposes the project into many small tasks, several per discipline. Each dependent small task has a writer, verification before independent reviews, specialist repair routing with scoped re-reviews, and a bounded path back to the architect. Final integration repeats the checks with the complete panel; factory-retro proposes improvements. A human submits the request, approves the art director's plan before architecture, and reviews or recovers the project when it escalates or blocks.</desc>
+<desc id="desc">Orchestrator selects relevant art and audio directors, then the architect consumes their plans and decomposes the project into many small tasks, several per discipline. Each dependent small task has a writer, verification before independent reviews, specialist repair routing with scoped re-reviews, and a bounded path back to the architect. Final integration repeats the checks with the complete panel, plus the qa-tester, which plays an opted-in Unity game through the Unity CLI; factory-retro proposes improvements. A human submits the request, approves the art director's plan before architecture, and reviews or recovers the project when it escalates or blocks.</desc>
 <defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10" fill="#778bab"/></marker><marker id="b" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10" fill="#ffc773"/></marker></defs>
 <style>text{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Arial,sans-serif}.title{fill:#f2f5ff;font-size:34px;font-weight:700}.name{fill:#eef3ff;font-size:22px;font-weight:650}.body{fill:#b1c0d8;font-size:16px}.small{fill:#b1c0d8;font-size:14px}.label{font-size:12px;font-weight:700;letter-spacing:1.7px}.chip{fill:#eef3ff;font-size:17px;font-weight:650}.back{fill:none;stroke:#ffc773;stroke-width:2.5;stroke-dasharray:7 5;marker-end:url(#b)}.line{fill:none;stroke:#778bab;stroke-width:2;marker-end:url(#a)}</style>
 <rect width="1200" height="2346" rx="24" fill="#0b1220"/>
@@ -125,6 +125,8 @@
 <text x="504" y="1633" class="small">Interface quality, when relevant</text>
 <text x="800" y="1609" class="name">art-reviewer</text>
 <text x="800" y="1633" class="small">Jev score ≥ 80% first, then director intent</text>
+<text x="504" y="1684" class="name">qa-tester</text>
+<text x="504" y="1708" class="small">Plays the Unity game via the Unity CLI: integration only, opt-in</text>
 <rect x="80" y="1676" width="328" height="100" rx="14" fill="#152137" stroke="#2b3b55"/>
 <rect x="80" y="1692" width="3" height="68" rx="1.5" fill="#ffc773"/>
 <text x="100" y="1707" class="name">fixer + specialist repairs</text>
@@ -141,7 +143,7 @@
 <rect x="248" y="1922" width="3" height="99" rx="1.5" fill="#80d8a0"/>
 <text x="268" y="1937" class="name">Final project integration</text>
 <text x="268" y="1966" class="body">developer assembles the completed tasks; verifier first, then the full panel.</text>
-<text x="268" y="1989" class="body">Art: actual in-engine rendering. Sound: audio lint gate.</text>
+<text x="268" y="1989" class="body">Art: in-engine rendering. Sound: audio lint. QA_TESTER: yes → qa-tester plays it.</text>
 <text x="268" y="2012" class="body">A failing criterion is repaired by the specialist of the task that owns it.</text>
 <path d="M600 2037 V2075" class="line"/>
 <rect x="248" y="2075" width="704" height="108" rx="14" fill="#152137" stroke="#2b3b55"/>

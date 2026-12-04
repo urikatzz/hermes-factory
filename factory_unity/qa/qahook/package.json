@@ -1,0 +1,8 @@
+{
+  "name": "com.factory.qahook",
+  "version": "0.1.0",
+  "displayName": "Factory QA Hook",
+  "description": "Game state and input contract plus Unity CLI commands (group qa) for Factory QA agents.",
+  "unity": "6000.0",
+  "dependencies": { "com.unity.pipeline": "1.0.1" }
+}

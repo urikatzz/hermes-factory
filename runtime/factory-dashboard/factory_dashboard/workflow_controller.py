@@ -64,7 +64,7 @@ class WorkflowController:
         if project and not Path(project).is_absolute():
             project = ''
         return dict(root_id=task.id,project_dir=project,project_mode=mode,request=request or task.body or task.title,
-                    acceptance=fields.get('USER_ACCEPTANCE',''),unity_ci=fields.get('UNITY_CI')=='yes',root_header=header)
+                    acceptance=fields.get('USER_ACCEPTANCE',''),unity_ci=fields.get('UNITY_CI')=='yes',qa_tester=fields.get('QA_TESTER')=='yes',root_header=header)
 
     def _rows(self,conn,root,stage_key,cycle=None):
         return [dict(r) for r in conn.execute('SELECT * FROM factory_workflow_stages WHERE root_id=? AND stage_key=? AND cycle=? ORDER BY evidence_retry DESC', (root['root_id'],stage_key,root['cycle'] if cycle is None else cycle))]

@@ -10,7 +10,7 @@ import re
 import time
 
 from .model_policy import ConfigurationError
-from .project_cards import (ART_PLAN, ROLE_FINDINGS, APPROVED_COMPARISON, APPROVED_REFERENCES, INSPECTION, REFERENCE_AUDIT, VISUAL_TRACE, ARCHITECT, COMPARISON, CONFLICT_CHECK, DIRECTOR, PLAN_CORRECTION, PLAN_CORRECTION_REVIEW, ART_FIT, ART_NO_INTERMEDIATE_REVIEW, ART_SHEETS, ART_SIZING, SOURCE_IS_YOURS, BLOCKED_NEEDS_EVIDENCE, INTEGRATION_SCENE, VERIFIER_NO_STYLE_JUDGEMENT, NO_VISUAL_JUDGEMENT, OWNED_CHECK, SCENE_GATE, CONTINUES, INSPECT_PATHS, PLAN_BLOCKED, PLAN_FINDING, STYLE_CHANGED, SUPERSEDED, WRITER_GATES,
+from .project_cards import (QA_TESTER, INTEGRATION_QA, ART_PLAN, ROLE_FINDINGS, APPROVED_COMPARISON, APPROVED_REFERENCES, INSPECTION, REFERENCE_AUDIT, VISUAL_TRACE, ARCHITECT, COMPARISON, CONFLICT_CHECK, DIRECTOR, PLAN_CORRECTION, PLAN_CORRECTION_REVIEW, ART_FIT, ART_NO_INTERMEDIATE_REVIEW, ART_SHEETS, ART_SIZING, SOURCE_IS_YOURS, BLOCKED_NEEDS_EVIDENCE, INTEGRATION_SCENE, VERIFIER_NO_STYLE_JUDGEMENT, NO_VISUAL_JUDGEMENT, OWNED_CHECK, SCENE_GATE, CONTINUES, INSPECT_PATHS, PLAN_BLOCKED, PLAN_FINDING, STYLE_CHANGED, SUPERSEDED, WRITER_GATES,
                             PLAN_REVIEW, REPLAN, RETRO, SCOPE, SPEC_CONSTRAINTS, TOOL_INCIDENTS, project_card)
 from .project_decisions import (MAX_STAGE_RETRIES, constraint_view, constraints_of, normalize_decisions, preserved_conflict, record_applied, relevant_constraints,
                                 validate_plan_constraints, validate_spec_conflicts)
@@ -18,7 +18,7 @@ from . import finding_rulings
 from . import scene_loop
 from .project_evidence import dedupe_artifacts, plan_evidence, retained_json, validate_comparison, validate_scene_similarity
 from . import project_references as refs
-from .project_policy import (MAX_ORCHESTRATION_RECOVERIES, MAX_PLAN_CORRECTIONS, MAX_REPLANS, blocking_findings, declared_domains, budget_used, finding_id,
+from .project_policy import (unity_project, MAX_ORCHESTRATION_RECOVERIES, MAX_PLAN_CORRECTIONS, MAX_REPLANS, blocking_findings, declared_domains, budget_used, finding_id,
                              missing_baseline_tokens, plan_architecture_diff, repair_origin, finding_ac, planning_profiles, route_findings, rereview_profiles,
                              review_profiles, scope_additions, uncovered_acs, describe_acs, validate_plan, validate_scope)
 
@@ -517,10 +517,13 @@ class ProjectController:
         return 'task-' + task['id'] + (f'.g{gen}' if gen else '')
 
     @staticmethod
-    def _panel(selected, task, work):
-        """Reviewers for this cycle. Final integration always gets the complete panel on the delivered manifest."""
+    def _panel(selected, task, work, qa=False):
+        """Reviewers for this cycle. Final integration always gets the complete panel on the delivered manifest.
+        `qa`: the run opted in (QA_TESTER: yes) and the project is a Unity game, so the QA tester plays the integrated game."""
         integration = task['id'] == 'integration'
         profiles = review_profiles(task['needs'], selected, integration or task.get('risk') == 'high')
+        if integration and qa:
+            profiles.append('qa-tester')
         if not integration:
             # The art reviewer is ONE final visual gate on the complete, assembled and engine-rendered game. No individual task is visually reviewed or blocked on how an asset
             # looks: its technical checks (files, opacity, integrity, build, tests) stay with the verifier.
@@ -817,6 +820,9 @@ class ProjectController:
 
     def _work(self, conn, root, definition, context, project, task):
         work = project['work']
+        if task['id'] == 'integration':
+            # Opt-in (QA_TESTER: yes) and a Unity project: the integration installs the QA hook and the QA tester joins the final panel.
+            project['qa_tester'] = bool(project.get('qa_tester') or (context.get('qa_tester') and unity_project(context.get('project_dir'))))
         cycle = work['cycle']
         # Each repair agent receives only the findings routed to it, never the other agents' findings.
         mine = work.get('repair_findings', {}).get(work['repairs'][0]) if work['step'] == 'repairing' and work['repairs'] else None
@@ -851,6 +857,8 @@ class ProjectController:
                 instructions += '\n' + SOURCE_IS_YOURS
             if profile == 'artist':
                 instructions += '\n' + ART_FIT + '\n' + ART_SIZING + '\n' + ART_SHEETS + '\n' + ART_NO_INTERMEDIATE_REVIEW
+            if task['id'] == 'integration' and project.get('qa_tester'):
+                instructions += '\n' + INTEGRATION_QA
             if task['id'] == 'integration' and refs.authoritative(project.get('reference_records', [])):
                 instructions += '\n' + INTEGRATION_SCENE.format(required=','.join(r['id'] for r in refs.required_requirements(project['reference_records'])))
             if repair and project.get('scene'):
@@ -918,7 +926,7 @@ class ProjectController:
         changed = writer.metadata.get('changed_files')
         work['style_only'] = bool(changed) and isinstance(changed, list) and all(isinstance(p, str) and p.startswith('art/style/') for p in changed)
         work['style_changed'] = isinstance(changed, list) and any(isinstance(p, str) and p.startswith('art/style/') for p in changed)
-        profiles = self._panel([s.profile for s in definition.reviewers], task, work)
+        profiles = self._panel([s.profile for s in definition.reviewers], task, work, project.get('qa_tester', False))
         readers, rows, waiting = [verifier], [verifier_row], False
         for profile in profiles:
             instructions = 'Review only your discipline against TASK acceptance and the inherited plans; report actionable findings.\n' + (NO_VISUAL_JUDGEMENT + '\n' if profile != 'art-reviewer' else '') + TOOL_INCIDENTS + '\n' + SPEC_CONSTRAINTS + '\n' + PLAN_FINDING
@@ -928,6 +936,8 @@ class ProjectController:
                 instructions += '\n' + COMPARISON + ('\n' + APPROVED_COMPARISON if human_approved else '')
                 if scene_gate:
                     instructions += '\n' + SCENE_GATE.format(brief=scene_loop.brief(project.get('scene')), required=','.join(r['id'] for r in refs.required_requirements(project['reference_records'])))
+            if profile == 'qa-tester':
+                instructions += '\n' + QA_TESTER
             selected = next((r.instructions for r in definition.reviewers if r.profile == profile), '')
             instructions += '\n' + selected
             node = self._node(conn, root, definition, context, project, prefix + '-' + profile, 'review', profile, instructions,
@@ -1578,7 +1588,7 @@ class ProjectController:
                 # Judge the evidence that already exists again under the current rules: no stage is retried or repeated.
                 project['retry_keys'] = []
             elif work['step'] in ('verifying', 'reviewing'):
-                keys = [prefix + '-verify', *[prefix + '-' + p for p in self._panel([s['profile'] for s in root['definition']['reviewers']], task, work)]]
+                keys = [prefix + '-verify', *[prefix + '-' + p for p in self._panel([s['profile'] for s in root['definition']['reviewers']], task, work, project.get('qa_tester', False))]]
                 tokens = [f'{key}:{work["cycle"]}' for key in keys]
                 stalled = project.get('last_node') if decided['retry_stage'] else None
                 if decided['retry_stage'] and stalled not in tokens:
