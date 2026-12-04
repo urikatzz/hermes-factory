@@ -458,20 +458,20 @@ class ProjectControllerTests(unittest.TestCase):
         self.board.complete(self.only('claude-reviewer'));self.tick()
         self.board.complete(self.only('developer'));self.tick()
         self.board.complete(self.only('verifier'));self.tick()
-        self.assertEqual(self.panel(),['claude-reviewer','security-reviewer','ux-reviewer','ui-reviewer'])
+        self.assertEqual(self.panel(),['claude-reviewer','security-reviewer','ui-reviewer'])
         for row in self.board.ready():
-            extra=dict(verdict='CHANGES_REQUIRED',findings=['F1|HIGH|AC1|menu|Dead end']) if row['profile']=='ux-reviewer' else {}
+            extra=dict(verdict='CHANGES_REQUIRED',findings=['F1|HIGH|AC1|menu|Dead end']) if row['profile']=='ui-reviewer' else {}
             self.board.complete(row,**extra)
         self.tick()
         self.board.complete(self.only('fixer'));self.tick()
         self.board.complete(self.only('verifier'));self.tick()
-        self.assertEqual(self.panel(),['claude-reviewer','security-reviewer','ux-reviewer'])
+        self.assertEqual(self.panel(),['claude-reviewer','security-reviewer','ui-reviewer'])
         for row in self.board.ready():self.board.complete(row)
         self.tick()
         # Final integration always reviews the delivered manifest with the complete panel.
         self.board.complete(self.only('developer'));self.tick()
         self.board.complete(self.only('verifier'));self.tick()
-        self.assertEqual(self.panel(),['claude-reviewer','security-reviewer','ux-reviewer','ui-reviewer'])
+        self.assertEqual(self.panel(),['claude-reviewer','security-reviewer','ui-reviewer'])
 
     def test_repair_before_any_review_still_owes_the_complete_panel(self):
         self.plan()

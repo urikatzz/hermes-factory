@@ -87,7 +87,11 @@ class ProjectPolicyTests(unittest.TestCase):
         self.assertEqual(review_profiles(dict(art=False, audio=False, ui=False, ux=False)),
                          ['claude-reviewer', 'security-reviewer'])
         self.assertEqual(review_profiles(dict(art=True, audio=True, ui=True, ux=True)),
-                         ['claude-reviewer', 'security-reviewer', 'ux-reviewer', 'ui-reviewer', 'art-reviewer'])
+                         ['claude-reviewer', 'security-reviewer', 'ui-reviewer', 'art-reviewer'])
+        # One UI/UX reviewer covers either need on its own.
+        for need in ('ui', 'ux'):
+            self.assertEqual(review_profiles(dict(art=False, audio=False, ui=need == 'ui', ux=need == 'ux')),
+                             ['claude-reviewer', 'security-reviewer', 'ui-reviewer'])
 
     def test_specialist_findings_route_to_asset_producers_not_code_fixer(self):
         from factory_dashboard.project_policy import repair_profiles
@@ -99,7 +103,7 @@ class ProjectPolicyTests(unittest.TestCase):
 
     def test_rereview_covers_finding_sources_and_the_repaired_discipline(self):
         from factory_dashboard.project_policy import rereview_profiles
-        panel = ['claude-reviewer', 'security-reviewer', 'ux-reviewer', 'ui-reviewer', 'art-reviewer']
+        panel = ['claude-reviewer', 'security-reviewer', 'ui-reviewer', 'art-reviewer']
         self.assertEqual(rereview_profiles(panel, ['art-reviewer:F1|HIGH|AC1|a.png|Wrong'], ['artist']), ['art-reviewer'])
         self.assertEqual(rereview_profiles(panel, ['ui-reviewer:F1|HIGH|AC1|menu|Overlap'], ['fixer']),
                          ['claude-reviewer', 'security-reviewer', 'ui-reviewer'])

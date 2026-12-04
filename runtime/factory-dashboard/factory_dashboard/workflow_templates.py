@@ -43,7 +43,7 @@ GAME_AUDIO = {
 
 def _preset(kind):
     prepare, implement, reviewers = {
-        'feature': ('architect', 'developer', ('claude-reviewer', 'security-reviewer', 'ux-reviewer', 'ui-reviewer')),
+        'feature': ('architect', 'developer', ('claude-reviewer', 'security-reviewer', 'ui-reviewer')),
         'bug': ('fixer', 'fixer', ('claude-reviewer', 'security-reviewer')),
         'chore': ('developer', 'developer', ('claude-reviewer',)),
         'art': ('art-director', 'artist', ('art-reviewer', 'claude-reviewer')),

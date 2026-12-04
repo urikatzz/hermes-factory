@@ -6,7 +6,7 @@ CAPABILITIES = {
     'architect': ('prepare',), 'developer': ('prepare', 'implement'),
     'fixer': ('prepare', 'implement', 'repair'),
     'claude-reviewer': ('review',),
-    'security-reviewer': ('review',), 'ux-reviewer': ('review',),
+    'security-reviewer': ('review',),
     'ui-reviewer': ('review',), 'qa-tester': ('review',), 'verifier': ('verify',),
     'art-director': ('prepare',), 'artist': ('implement', 'repair'), 'art-reviewer': ('review',),
     'audio-director': ('prepare',), 'sound-designer': ('implement', 'repair'),

@@ -20,13 +20,13 @@ if not root:
     sys.exit("no factory job found")
 
 WHO = {"architect": "architect", "developer": "developer", "verifier": "verifier", "claude-reviewer": "code-reviewer",
-       "security-reviewer": "security reviewer", "ux-reviewer": "UX reviewer", "qa-tester": "QA tester",
-       "ui-reviewer": "UI reviewer", "factory-orchestrator": "orchestrator"}
+       "security-reviewer": "security reviewer", "qa-tester": "QA tester",
+       "ui-reviewer": "UI/UX reviewer", "factory-orchestrator": "orchestrator"}
 VERDICT = {"PASS": "passed", "FAIL": "FAILED", "DONE": "done", "BLOCKED": "BLOCKED", "NO_BLOCKING_FINDINGS": "no blocking problems",
            "CHANGES_REQUIRED": "asked for changes"}
 
 REVIEW_KIND = {"CLAUDE": ("Claude review", 2), "CODEX": ("Codex review", 3), "SECURITY": ("Security review", 4),
-               "UX": ("UX review", 5), "UI": ("UI review", 6)}
+               "UX": ("UX review", 5), "UI": ("UI/UX review", 6)}
 
 
 def stage_name(title):

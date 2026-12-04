@@ -7,7 +7,7 @@ V2_PROFILES = (
     'factory-orchestrator', 'architect', 'developer', 'fixer',
     'art-director', 'artist', 'art-reviewer',
     'audio-director', 'sound-designer',
-    'claude-reviewer', 'security-reviewer', 'ux-reviewer', 'ui-reviewer',
+    'claude-reviewer', 'security-reviewer', 'ui-reviewer',
     'verifier', 'factory-retro',
 )
 DOMAINS = ('art', 'audio', 'ui', 'ux')
@@ -37,7 +37,8 @@ def review_profiles(needs):
     """The one code reviewer and the security reviewer on every task, plus the specialists the task needs."""
     validate_scope(needs)
     profiles = [CODE_REVIEWER, 'security-reviewer']
-    profiles += [p for domain, p in [('ux', 'ux-reviewer'), ('ui', 'ui-reviewer'), ('art', 'art-reviewer')] if needs[domain]]
+    # One UI/UX reviewer (profile id ui-reviewer) covers both the ui and the ux need.
+    profiles += [*(['ui-reviewer'] if needs['ui'] or needs['ux'] else []), *(['art-reviewer'] if needs['art'] else [])]
     return list(dict.fromkeys(profiles))
 
 

@@ -33,7 +33,6 @@ Rules learned the hard way:
 | sound-designer | openai-codex | gpt-6-luna | medium | worker |
 | trailz | llamacpp | Qwen3-8B-Q4_K_M | low | - |
 | ui-reviewer | anthropic | claude-sonnet-5-5 | low | worker |
-| ux-reviewer | anthropic | claude-sonnet-5-5 | low | worker |
 | verifier | anthropic | claude-sonnet-5-5 | low | worker |
 
 ## Automatic recovery
