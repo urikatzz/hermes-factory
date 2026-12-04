@@ -24,7 +24,7 @@ def _last_error(output):
     return re.sub(r'^[\w.]*(Error|Exception): ', '', line)[:600]
 
 
-RECOVERY_ACTIONS = ('resume', 'retry_stage', 'reevaluate', 'park', 'resume_task', 'extra_repairs')
+RECOVERY_ACTIONS = ('approve', 'reject', 'resume', 'retry_stage', 'reevaluate', 'park', 'resume_task', 'extra_repairs')
 
 
 class RunsService:
@@ -72,7 +72,30 @@ class RunsService:
             report = self._builder.build(self._collector_factory(self._database(record, detail), board_id, published))
             detail['report'] = report
             detail['usage'] = report.get('usage')
+        if with_report and detail.get('approval'):
+            detail['approval']['plan_text'] = self._plan_text(detail['approval'])
         return detail
+
+    @staticmethod
+    def _plan_text(approval, limit=400_000):
+        """The plan awaiting approval, only if the file still has the hash the controller recorded (else the human would approve something else)."""
+        import hashlib
+        try:
+            data = Path(approval['path']).read_bytes()
+        except OSError as error:
+            return {'error': 'The plan file cannot be read: %s' % error.strerror}
+        if hashlib.sha256(data).hexdigest()[:12] != approval['sha12']:
+            return {'error': 'The plan file changed after the controller stopped for approval; reject it or ask the operator to check.'}
+        return {'text': data[:limit].decode('utf-8', 'replace'), 'truncated': len(data) > limit}
+
+    def mockup(self, board_id):
+        """The mockup image of the plan awaiting approval (only that file, only while approval is pending)."""
+        detail = self.board(board_id, with_report=False)
+        path = Path((detail.get('approval') or {}).get('mockup') or '')
+        types = {'.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp', '.gif': 'image/gif'}
+        if not path.name or path.suffix.lower() not in types or not path.is_file():
+            raise ConfigurationError('This run has no mockup awaiting approval')
+        return path.read_bytes(), types[path.suffix.lower()]
 
     @staticmethod
     def _database(record, detail):
@@ -112,6 +135,17 @@ class RunsService:
         note = body.get('note')
         if action not in RECOVERY_ACTIONS:
             raise ConfigurationError('Unknown recovery action; use one of: ' + ', '.join(RECOVERY_ACTIONS))
+        if action in ('approve', 'reject'):
+            approval = self.board(board_id, with_report=False).get('approval')
+            if not approval:
+                raise ConfigurationError('This run is not waiting for a plan approval')
+            text = (note or '').strip() if isinstance(note, str) else ''
+            if action == 'reject':
+                if len(text) < 10:
+                    raise ConfigurationError('Say why you reject the plan (at least 10 characters); the director gets it as feedback')
+                note = 'REJECT: ' + text
+            else:
+                note = approval['phrase'] + (' ' + text if text else '')
         if not isinstance(note, str) or len(note.strip()) < 10:
             raise ConfigurationError('Write a note (at least 10 characters) saying what you decided and why; it is recorded with the run')
         record = self._registry.get(board_id)

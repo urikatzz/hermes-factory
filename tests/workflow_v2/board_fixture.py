@@ -114,6 +114,12 @@ class Board:
                              else 'PLAN.md' if kind == 'prepare' else 'report.md')
             plan.write_text('AC1: Expected behavior\n')
             artifacts.append(str(plan))
+        if kind == 'prepare' and stage['profile'] == 'art-director' and stage['stage_key'] == 'project-art-director':
+            # Every art plan retains a representative mockup (a PNG of at least 640x360 and 20 KB).
+            import struct
+            mockup = report / 'plan-mockup.png'
+            mockup.write_bytes(b'\x89PNG\r\n\x1a\n' + struct.pack('>I', 13) + b'IHDR' + struct.pack('>II', 1280, 720) + b'\0' * 24000)
+            artifacts.append(str(mockup))
         if kind == 'verify':
             archive = report / ('src-' + manifest + '.tgz')
             archive.write_bytes(b'fixture')

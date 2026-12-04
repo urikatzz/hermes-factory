@@ -63,6 +63,11 @@ in your scratch workspace with the image-generation tool as plan-mockup.png (at 
 under a "Representative mockup" heading what it shows and where it differs from the reference, and retain it as a completion artifact. The mockup is subordinate to the approved
 reference: it is a proposal for the human to judge, never a comparison target.'''
 
+ART_MOCKUP = '''Representative mockup (required on every run, approved references or not). The human approves your plan by looking at it, so produce ONE
+representative mockup of the intended result: generate it in your scratch workspace with the image-generation tool as plan-mockup.png (a PNG of at least 640x360 that shows
+the real game screen as you plan it), open it with vision_analyze to check it, describe it in PLAN.md under a "Representative mockup" heading, and retain it as a completion
+artifact next to PLAN.md. A plan without it is sent back. The mockup is a proposal for the human to judge, never a comparison target for later stages.'''
+
 INSPECTION = '''Mandatory reference inspection: before you plan, decide or judge anything visual, open every approved reference image yourself with
 vision_analyze (a path or a hash is not an inspection). Retain reference-inspection.json: {"schema":"factory-reference-inspection/v1","references":[{"id":"<ref id>",
 "path":"<path>","sha256":"<the sha256 in approved_references>","tool":"vision_analyze","requirement_ids":["V1",...every id of that reference],

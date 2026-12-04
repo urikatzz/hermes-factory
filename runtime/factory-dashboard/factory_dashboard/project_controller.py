@@ -10,7 +10,7 @@ import re
 import time
 
 from .model_policy import ConfigurationError
-from .project_cards import (QA_TESTER, INTEGRATION_QA, ART_PLAN, ROLE_FINDINGS, APPROVED_COMPARISON, APPROVED_REFERENCES, INSPECTION, REFERENCE_AUDIT, VISUAL_TRACE, ARCHITECT, COMPARISON, CONFLICT_CHECK, DIRECTOR, PLAN_CORRECTION, PLAN_CORRECTION_REVIEW, ART_FIT, ART_NO_INTERMEDIATE_REVIEW, ART_SHEETS, ART_SIZING, SOURCE_IS_YOURS, BLOCKED_NEEDS_EVIDENCE, INTEGRATION_SCENE, VERIFIER_NO_STYLE_JUDGEMENT, NO_VISUAL_JUDGEMENT, OWNED_CHECK, SCENE_GATE, CONTINUES, INSPECT_PATHS, PLAN_BLOCKED, PLAN_FINDING, STYLE_CHANGED, SUPERSEDED, WRITER_GATES,
+from .project_cards import (QA_TESTER, INTEGRATION_QA, ART_PLAN, ART_MOCKUP, ROLE_FINDINGS, APPROVED_COMPARISON, APPROVED_REFERENCES, INSPECTION, REFERENCE_AUDIT, VISUAL_TRACE, ARCHITECT, COMPARISON, CONFLICT_CHECK, DIRECTOR, PLAN_CORRECTION, PLAN_CORRECTION_REVIEW, ART_FIT, ART_NO_INTERMEDIATE_REVIEW, ART_SHEETS, ART_SIZING, SOURCE_IS_YOURS, BLOCKED_NEEDS_EVIDENCE, INTEGRATION_SCENE, VERIFIER_NO_STYLE_JUDGEMENT, NO_VISUAL_JUDGEMENT, OWNED_CHECK, SCENE_GATE, CONTINUES, INSPECT_PATHS, PLAN_BLOCKED, PLAN_FINDING, STYLE_CHANGED, SUPERSEDED, WRITER_GATES,
                             PLAN_REVIEW, REPLAN, RETRO, SCOPE, SPEC_CONSTRAINTS, TOOL_INCIDENTS, project_card)
 from .project_decisions import (MAX_STAGE_RETRIES, constraint_view, constraints_of, normalize_decisions, preserved_conflict, record_applied, relevant_constraints,
                                 validate_plan_constraints, validate_spec_conflicts)
@@ -193,6 +193,8 @@ class ProjectController:
                 instructions += '\n' + VISUAL_TRACE
             if key == refs.PLAN_REVIEW_KEY:
                 instructions += '\n' + REFERENCE_AUDIT
+        elif profile == 'art-director' and kind == 'prepare':
+            instructions += '\n' + ART_MOCKUP  # with approved references, ART_PLAN already asks for the mockup
         rows = self._controller._rows(conn, root, key, cycle)
         token = f'{key}:{cycle}'
         if not key.startswith('project-retro'):
@@ -367,6 +369,12 @@ class ProjectController:
         """A stage that decides or judges visuals must prove it opened each approved reference image. None when satisfied or not required.
 
         Proof is the worker's own session log: a successful vision_analyze call on the exact reference file. A well-formed JSON file alone is not evidence."""
+        records = project.get('reference_records', [])
+        if (not refs.authoritative(records) and profile == 'art-director' and key == 'project-art-director' and result.metadata.get('verdict') != 'BLOCKED'
+                and not refs.plan_mockup(result.metadata.get('artifacts') or [])):
+            # Every art plan reaches the human with a picture, not only plans for runs with approved references.
+            return ('Art plan rejected: no representative mockup. Generate plan-mockup.png (a PNG of at least 640x360, 20 KB or more) with the image-generation tool, '
+                    'describe it in PLAN.md under a "Representative mockup" heading, and retain it as a completion artifact next to PLAN.md.')
         records = project.get('reference_records', [])
         if not refs.authoritative(records) or not refs.must_inspect(profile, key) or result.metadata.get('verdict') == 'BLOCKED':
             return None

@@ -35,6 +35,7 @@
     blocked: 'Stopped: a stage could not continue',
   };
   function stateOf(run) {
+    if (run.approval) return { label: 'Waiting for you', kind: 'warn', why: 'A plan is waiting for your approval. Read it below and approve or reject it.' };
     if (run.awaiting) return { label: 'Waiting for you', kind: 'warn', why: 'The run stopped and needs a decision from you. Open it and pick an option under “Handle it”.' };
     if (run.stalled) return { label: 'Stalled', kind: 'bad', why: 'Nothing is running or queued and the run is not done. It needs a decision from you to move again.' };
     if (run.needs_intervention) return { label: 'Needs repair', kind: 'bad', why: 'Some cards are stuck and the factory cannot get past them by itself. Look at what’s stuck below.' };
@@ -118,6 +119,35 @@
       options, note, el('div', { className: 'rb-actions' }, apply), status);
   }
 
+  function approvalPanel(run) {
+    const a = run.approval;
+    const who = (a.profile || 'director').replace(/-/g, ' ');
+    const plan = a.plan_text || {};
+    const comment = el('textarea', { placeholder: 'Comment (optional when approving, required when rejecting): what should the ' + who + ' change, and why?', rows: 3 });
+    const status = el('div', { className: 'rb-muted' });
+    const send = async (action) => {
+      const text = comment.value.trim();
+      if (action === 'reject' && text.length < 10) { status.replaceChildren(el('span', { className: 'error', textContent: 'Write why you reject it (at least 10 characters). The ' + who + ' gets it as feedback.' })); comment.focus(); return; }
+      if (!confirm(action === 'approve' ? 'Approve this plan? The run continues building on it.' : 'Reject this plan? It goes back to the ' + who + ' with your reason.')) return;
+      approve.disabled = reject.disabled = true; status.textContent = 'Sending… (this can take up to a minute)';
+      try { await call('/api/runs/' + encodeURIComponent(run.board_id) + '/recover', { method: 'POST', body: JSON.stringify({ action, note: text }) }); status.textContent = action === 'approve' ? 'Approved. The run continues.' : 'Rejected. The plan goes back to the ' + who + '.'; comment.value = ''; setTimeout(render, 1500); }
+      catch (error) { status.replaceChildren(el('span', { className: 'error', textContent: error.message })); }
+      finally { approve.disabled = reject.disabled = false; }
+    };
+    const approve = el('button', { className: 'button primary', textContent: 'Approve plan', onclick: () => send('approve') });
+    const reject = el('button', { className: 'button secondary', textContent: 'Reject with reason', onclick: () => send('reject') });
+    return el('div', { className: 'rb-recover rb-approve' }, el('h4', { textContent: 'Approve the ' + who + ' plan' }),
+      el('p', { className: 'rb-muted', textContent: 'Read the plan below, then approve it or reject it with a reason. Nothing is built on it until you approve.' }),
+      el('div', { className: 'rb-ids', textContent: a.path + ' · sha ' + a.sha12 }),
+      a.mockup ? el('img', { src: '/api/runs/' + encodeURIComponent(run.board_id) + '/mockup', alt: 'Plan mockup', style: 'max-width:100%;border-radius:8px;margin:8px 0' }) : null,
+      (a.explained || []).length ? el('div', {}, el('strong', { textContent: 'Flagged lines the ' + who + ' explained (' + a.explained.length + '), for you to judge' }),
+        el('ul', { className: 'rb-stuck' }, ...a.explained.map(c => el('li', {}, el('div', { className: 'rb-ids', textContent: (c.id || '') + (c.requirement ? ' · ' + c.requirement : '') }),
+          el('div', { textContent: c.text || '' }), el('div', { className: 'rb-muted', textContent: 'Why: ' + (c.explanation || '') }))))) : null,
+      plan.error ? el('div', { className: 'rb-alert' }, plan.error)
+        : el('pre', { className: 'rb-reason rb-plan', style: 'max-height:60vh;overflow:auto;white-space:pre-wrap', textContent: (plan.text || '') + (plan.truncated ? '\n\n… (truncated; open the file for the rest)' : '') }),
+      comment, el('div', { className: 'rb-actions' }, approve, reject), status);
+  }
+
   function runCard(run) {
     const s = stateOf(run);
     const title = cleanTitle(run.root && run.root.title ? run.root.title : run.name) || run.ticket_id;
@@ -157,7 +187,10 @@
       replaced.length ? el('details', {}, el('summary', { textContent: replaced.length + ' earlier failed attempt' + (replaced.length > 1 ? 's' : '') + ', already replaced by a later success (history only, nothing to do)' }),
         replaced[0].board_id ? el('div', { className: 'rb-actions' }, el('button', { className: 'button secondary', textContent: 'Remove all ' + replaced.length + ' from the board', onclick: () => archiveCards(run.board_id, replaced.map(b => b.id)) })) : null,
         el('ul', { className: 'rb-stuck' }, ...replaced.map(cardItem))) : null,
-      run.status === 'active' && (run.needs_intervention || run.awaiting || (run.parked || []).length) ? recoveryPanel(run) : null);
+      run.status === 'active' && run.approval && location.hash ? approvalPanel(run) : null,
+      run.status === 'active' && run.approval && !location.hash ? el('p', {}, el('a', { href: '#' + run.board_id, textContent: 'Open to read and approve the plan →' })) : null,
+      run.status === 'active' && run.approval && location.hash ? el('details', {}, el('summary', { textContent: 'Other ways to handle it (none of these approves the plan)' }), recoveryPanel(run)) : null,
+      run.status === 'active' && !run.approval && (run.needs_intervention || run.awaiting || (run.parked || []).length) ? recoveryPanel(run) : null);
     const buttons = el('div', { className: 'rb-actions' }, ...(actionsFor[run.status] || []).map(name =>
       el('div', {}, el('button', { className: 'button secondary', textContent: name, title: ACTIONS[name], onclick: () => operate(run.board_id, name) }),
         el('small', { className: 'rb-muted', textContent: ACTIONS[name] }))));
@@ -223,5 +256,5 @@
   window.addEventListener('hashchange', render);
   render();
   // Don't redraw under someone reading a reason or writing a note.
-  setInterval(() => { if (!document.querySelector('details[open]') && !main.contains(document.activeElement) && !document.querySelector('.rb-recover textarea')?.value) render(); }, 10000);
+  setInterval(() => { if (!document.querySelector('details[open]') && !main.contains(document.activeElement) && ![...document.querySelectorAll('.rb-recover textarea')].some(t => t.value) && !document.querySelector('.rb-approve')) render(); }, 10000);
 })();

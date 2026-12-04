@@ -386,6 +386,22 @@ class ProjectControllerTests(unittest.TestCase):
         self.no_retro()
         self.assertEqual(self.tick()['phase'],'human_review')
 
+    def test_every_art_plan_needs_a_mockup_even_without_approved_references(self):
+        self.tick()
+        self.board.complete(self.only('factory-orchestrator'),project_scope=NEEDS);self.tick()
+        self.architect(scope_additions=['art'])
+        stage=self.only('art-director')
+        self.assertIn('plan-mockup.png',self.board.cards[stage['task_id']]['body'])
+        self.board.complete(stage)
+        for mockup in Path(self.board.directory).glob('project-art-director-*/plan-mockup.png'):
+            mockup.unlink()
+        self.tick()
+        retry=self.only('art-director')
+        self.assertIn('no representative mockup',self.board.cards[retry['task_id']]['body'])
+        self.assertNotIn('awaiting',self.project())
+        self.board.complete(retry);self.tick()
+        self.assertTrue(self.project()['awaiting']['mockup'].endswith('plan-mockup.png'))
+
     def test_architect_can_request_a_director_the_orchestrator_skipped(self):
         self.tick()
         self.board.complete(self.only('factory-orchestrator'),project_scope=NEEDS);self.tick()

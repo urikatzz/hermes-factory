@@ -13,6 +13,9 @@ def route_runs(handler, path):
             return handler._send(200, runs.overview())
         if len(parts) == 3 and parts[:2] == ['api', 'runs']:
             return handler._send(200, runs.board(parts[2]))
+        if len(parts) == 4 and parts[:2] == ['api', 'runs'] and parts[3] == 'mockup':
+            data, kind = runs.mockup(parts[2])
+            return handler._send(200, data, kind)
     elif handler.command == 'POST' and len(parts) == 4 and parts[:2] == ['api', 'runs'] and parts[3] == 'recover':
         body = handler._body()  # same local-origin and token protection as every other mutation
         if set(body) - {'action', 'note', 'task', 'count'}:

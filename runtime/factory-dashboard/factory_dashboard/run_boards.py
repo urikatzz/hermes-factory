@@ -63,6 +63,13 @@ def describe_root(conn, root_id):
         project = json.loads(row[0]) if row else None
     # Same rule as the Kanban board's "Awaiting approval" column.
     result['awaiting'] = bool((project and project.get('awaiting') and not project.get('terminal')) or state['phase'] == 'human_review')
+    awaiting = project.get('awaiting') if project and not project.get('terminal') else None
+    if awaiting and awaiting.get('sha256'):
+        # What the human is asked to approve. The phrase is the controller's own (ProjectExecution._approval_phrase); the page sends it for an approval.
+        digest = (awaiting.get('references_digest') or project.get('references_digest') or 'none')[:12]
+        result['approval'] = dict(profile=awaiting.get('profile', ''), path=awaiting.get('path', ''), mockup=awaiting.get('mockup', ''),
+                                  sha12=awaiting['sha256'][:12], explained=list(awaiting.get('explained') or []),
+                                  phrase='APPROVE %s %s %s' % (root_id, awaiting['sha256'][:12], digest))
     if project:
         result['project_mode'] = project.get('mode')
         result['active_stages'] = list(project.get('active_keys', []))
