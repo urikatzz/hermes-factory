@@ -96,12 +96,6 @@ class ProjectPolicyTests(unittest.TestCase):
         self.assertEqual(repair_profiles(['art-reviewer:F1|HIGH|AC1|a|Wrong'], 'developer', repair_domains=['audio']),
                          ['artist', 'sound-designer', 'fixer'])
 
-    def test_second_code_reviewer_is_a_second_opinion_not_a_default(self):
-        from factory_dashboard.project_policy import review_profiles
-        needs = dict(art=False, audio=False, ui=False, ux=False)
-        both = ['codex-reviewer', 'claude-reviewer']
-        self.assertEqual(review_profiles(needs, both), ['codex-reviewer', 'security-reviewer'])
-        self.assertEqual(review_profiles(needs, both, True), ['codex-reviewer', 'claude-reviewer', 'security-reviewer'])
 
     def test_rereview_covers_finding_sources_and_the_repaired_discipline(self):
         from factory_dashboard.project_policy import rereview_profiles

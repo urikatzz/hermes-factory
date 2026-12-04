@@ -18,7 +18,7 @@ from . import finding_rulings
 from . import scene_loop
 from .project_evidence import dedupe_artifacts, plan_evidence, retained_json, validate_comparison, validate_scene_similarity
 from . import project_references as refs
-from .project_policy import (unity_project, MAX_ORCHESTRATION_RECOVERIES, MAX_PLAN_CORRECTIONS, MAX_REPLANS, blocking_findings, declared_domains, budget_used, finding_id,
+from .project_policy import (CODE_REVIEWER, unity_project, MAX_ORCHESTRATION_RECOVERIES, MAX_PLAN_CORRECTIONS, MAX_REPLANS, blocking_findings, declared_domains, budget_used, finding_id,
                              missing_baseline_tokens, plan_architecture_diff, repair_origin, finding_ac, planning_profiles, route_findings, rereview_profiles,
                              review_profiles, scope_additions, uncovered_acs, describe_acs, validate_plan, validate_scope)
 
@@ -517,11 +517,11 @@ class ProjectController:
         return 'task-' + task['id'] + (f'.g{gen}' if gen else '')
 
     @staticmethod
-    def _panel(selected, task, work, qa=False):
+    def _panel(task, work, qa=False):
         """Reviewers for this cycle. Final integration always gets the complete panel on the delivered manifest.
         `qa`: the run opted in (QA_TESTER: yes) and the project is a Unity game, so the QA tester plays the integrated game."""
         integration = task['id'] == 'integration'
-        profiles = review_profiles(task['needs'], selected, integration or task.get('risk') == 'high')
+        profiles = review_profiles(task['needs'])
         if integration and qa:
             profiles.append('qa-tester')
         if not integration:
@@ -549,7 +549,7 @@ class ProjectController:
         """Bounded, targeted correction of the approved plan: it may change wording, metadata and constraints only. The correction is checked
         mechanically (structure, task architecture, original baselines) and then reviewed only for the findings and the requirements they touch."""
         correction, gen = project['correction'], project['correction']['gen']
-        attempt, reviewer = correction['attempt'], next(s.profile for s in definition.reviewers if s.profile in ('claude-reviewer', 'codex-reviewer'))
+        attempt, reviewer = correction['attempt'], CODE_REVIEWER
         key = f'project-plan-correction-g{gen}'
         listing = '\nFINDINGS TO CORRECT ' + json.dumps(correction['findings'], sort_keys=True)
         if correction.get('optional'):
@@ -752,7 +752,7 @@ class ProjectController:
         if mode == 'plan_review':
             # The plan is the most expensive thing to get wrong, so it is reviewed before any task is written.
             gen = project.get('gen', 0)
-            reviewer = next(s.profile for s in definition.reviewers if s.profile in ('claude-reviewer', 'codex-reviewer'))
+            reviewer = CODE_REVIEWER
             node = self._node(conn, root, definition, context, project, 'project-plan-review', 'prepare', reviewer, PLAN_REVIEW + self._uncovered_note(project),
                               self._inputs(project), cycle=gen)
             if not node:
@@ -926,7 +926,7 @@ class ProjectController:
         changed = writer.metadata.get('changed_files')
         work['style_only'] = bool(changed) and isinstance(changed, list) and all(isinstance(p, str) and p.startswith('art/style/') for p in changed)
         work['style_changed'] = isinstance(changed, list) and any(isinstance(p, str) and p.startswith('art/style/') for p in changed)
-        profiles = self._panel([s.profile for s in definition.reviewers], task, work, project.get('qa_tester', False))
+        profiles = self._panel(task, work, project.get('qa_tester', False))
         readers, rows, waiting = [verifier], [verifier_row], False
         for profile in profiles:
             instructions = 'Review only your discipline against TASK acceptance and the inherited plans; report actionable findings.\n' + (NO_VISUAL_JUDGEMENT + '\n' if profile != 'art-reviewer' else '') + TOOL_INCIDENTS + '\n' + SPEC_CONSTRAINTS + '\n' + PLAN_FINDING
@@ -1021,7 +1021,7 @@ class ProjectController:
         relevant = {f: relevant_constraints(f, constraints) for f in decision.blocking}
         if not any(relevant.values()):
             return True
-        assessor = next(s.profile for s in definition.reviewers if s.profile in ('claude-reviewer', 'codex-reviewer'))
+        assessor = CODE_REVIEWER
         shown = {c['id']: c for found in relevant.values() for c in found}
         text = (CONFLICT_CHECK + '\nFINDINGS ' + json.dumps(list(decision.blocking), sort_keys=True)
                 + '\nCONSTRAINTS ' + json.dumps([{k: v for k, v in c.items() if k in ('id', 'kind', 'reason', 'preserve', 'paths', 'colors', 'rules', 'acs') and v}
@@ -1096,7 +1096,7 @@ class ProjectController:
                                for ac in sorted({finding_ac(f) for f in decision.blocking} - {None})}
             else:
                 # Re-review only what the repair touches. Reviews that never ran stay owed.
-                full = self._panel([s.profile for s in definition.reviewers], task, {})
+                full = self._panel(task, {})
                 owed = [] if reviewed else work.get('panel') if work.get('reviewed') else None
                 if owed is not None:
                     wanted = {*owed, *rereview_profiles(full, decision.blocking, profiles)}
@@ -1588,7 +1588,7 @@ class ProjectController:
                 # Judge the evidence that already exists again under the current rules: no stage is retried or repeated.
                 project['retry_keys'] = []
             elif work['step'] in ('verifying', 'reviewing'):
-                keys = [prefix + '-verify', *[prefix + '-' + p for p in self._panel([s['profile'] for s in root['definition']['reviewers']], task, work, project.get('qa_tester', False))]]
+                keys = [prefix + '-verify', *[prefix + '-' + p for p in self._panel(task, work, project.get('qa_tester', False))]]
                 tokens = [f'{key}:{work["cycle"]}' for key in keys]
                 stalled = project.get('last_node') if decided['retry_stage'] else None
                 if decided['retry_stage'] and stalled not in tokens:

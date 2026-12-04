@@ -15,8 +15,10 @@ DOMAINS = ('art', 'audio', 'ui', 'ux')
 MAX_REPLANS = 2
 REPAIR_OWNERS = {'developer': 'fixer', 'artist': 'artist', 'sound-designer': 'sound-designer'}
 # Reviewers whose discipline a specialist repair changes. Audio has no specialist reviewer: code reviewers read its recipes.
-REPAIR_REVIEWERS = {'fixer': ('claude-reviewer', 'codex-reviewer', 'security-reviewer', 'qa-tester'),
-                    'artist': ('art-reviewer',), 'sound-designer': ('claude-reviewer', 'codex-reviewer')}
+REPAIR_REVIEWERS = {'fixer': ('claude-reviewer', 'security-reviewer', 'qa-tester'),
+                    'artist': ('art-reviewer',), 'sound-designer': ('claude-reviewer',)}
+# The one code reviewer. Its model is whatever the operator sets on this profile; the id stays for existing profiles and runs.
+CODE_REVIEWER = 'claude-reviewer'
 
 
 def validate_scope(scope):
@@ -31,11 +33,10 @@ def planning_profiles(scope):
             *(['audio-director'] if scope['audio'] else []), 'architect']
 
 
-def review_profiles(needs, selected=(), second_opinion=False):
-    """One code reviewer per task; the second selected one joins high-risk tasks and final integration."""
+def review_profiles(needs):
+    """The one code reviewer and the security reviewer on every task, plus the specialists the task needs."""
     validate_scope(needs)
-    code = [p for p in selected if p in ('claude-reviewer', 'codex-reviewer')] or ['claude-reviewer']
-    profiles = [*(code if second_opinion else code[:1]), 'security-reviewer']
+    profiles = [CODE_REVIEWER, 'security-reviewer']
     profiles += [p for domain, p in [('ux', 'ux-reviewer'), ('ui', 'ui-reviewer'), ('art', 'art-reviewer')] if needs[domain]]
     return list(dict.fromkeys(profiles))
 

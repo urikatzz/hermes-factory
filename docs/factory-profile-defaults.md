@@ -24,7 +24,6 @@ Rules learned the hard way:
 | artist | openai-codex | gpt-6-luna | medium | worker |
 | audio-director | anthropic | claude-sonnet-5-5 | medium | worker |
 | claude-reviewer | anthropic | claude-sonnet-5-5 | low | worker |
-| codex-reviewer | openai-codex | gpt-6-sol | high | worker |
 | developer | anthropic | claude-sonnet-5-5 | medium | worker |
 | factory-orchestrator | openai-codex | gpt-6-astra | medium | orchestrator, worker |
 | factory-retro | anthropic | claude-sonnet-5-5 | low | worker |

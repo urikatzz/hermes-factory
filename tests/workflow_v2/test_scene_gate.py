@@ -186,9 +186,9 @@ class NoIntermediateArtReviewTests(SceneFlow):
         from factory_dashboard.project_controller import ProjectController
         needs = dict(art=True, audio=False, ui=False, ux=False)
         for risk in ('normal', 'high'):
-            panel = ProjectController._panel(['claude-reviewer', 'art-reviewer'], dict(id='sprites', needs=needs, risk=risk), {})
+            panel = ProjectController._panel(dict(id='sprites', needs=needs, risk=risk), {})
             self.assertNotIn('art-reviewer', panel, risk)
-        self.assertIn('art-reviewer', ProjectController._panel(['claude-reviewer', 'art-reviewer'], dict(id='integration', needs=needs, risk='normal'), {}))
+        self.assertIn('art-reviewer', ProjectController._panel(dict(id='integration', needs=needs, risk='normal'), {}))
 
     def test_an_asset_task_with_a_failing_look_still_completes_and_the_game_moves_on(self):
         # Nothing visual can block a task: its technical checks passed, so it completes and the dependent integration starts.

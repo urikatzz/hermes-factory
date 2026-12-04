@@ -113,18 +113,16 @@
 <text x="420" y="1562" class="label" fill="#80d8a0">PASS</text>
 <rect x="480" y="1388" width="624" height="354" rx="14" fill="#152137" stroke="#2b3b55"/>
 <text x="504" y="1420" class="label" fill="#80d8a0">INDEPENDENT REVIEWS / AFTER VERIFIER PASS</text>
-<text x="504" y="1459" class="name">claude-reviewer</text>
-<text x="504" y="1483" class="small">Code correctness and design</text>
-<text x="800" y="1459" class="name">codex-reviewer</text>
-<text x="800" y="1483" class="small">High-risk tasks and integration only</text>
-<text x="504" y="1534" class="name">security-reviewer</text>
-<text x="504" y="1558" class="small">Security boundaries and risks</text>
-<text x="800" y="1534" class="name">ux-reviewer</text>
-<text x="800" y="1558" class="small">User journeys, when relevant</text>
-<text x="504" y="1609" class="name">ui-reviewer</text>
-<text x="504" y="1633" class="small">Interface quality, when relevant</text>
-<text x="800" y="1609" class="name">art-reviewer</text>
-<text x="800" y="1633" class="small">Jev score ≥ 80% first, then director intent</text>
+<text x="504" y="1459" class="name">code-reviewer</text>
+<text x="504" y="1483" class="small">Correctness and design · model you choose</text>
+<text x="800" y="1459" class="name">security-reviewer</text>
+<text x="800" y="1483" class="small">Security boundaries and risks</text>
+<text x="504" y="1534" class="name">ux-reviewer</text>
+<text x="504" y="1558" class="small">User journeys, when relevant</text>
+<text x="800" y="1534" class="name">ui-reviewer</text>
+<text x="800" y="1558" class="small">Interface quality, when relevant</text>
+<text x="504" y="1609" class="name">art-reviewer</text>
+<text x="504" y="1633" class="small">Jev score ≥ 80% first, then director intent</text>
 <text x="504" y="1684" class="name">qa-tester</text>
 <text x="504" y="1708" class="small">Plays the Unity game via the Unity CLI: integration only, opt-in</text>
 <rect x="80" y="1676" width="328" height="100" rx="14" fill="#152137" stroke="#2b3b55"/>

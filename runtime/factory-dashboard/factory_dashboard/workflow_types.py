@@ -5,7 +5,7 @@ from .model_policy import ConfigurationError
 CAPABILITIES = {
     'architect': ('prepare',), 'developer': ('prepare', 'implement'),
     'fixer': ('prepare', 'implement', 'repair'),
-    'claude-reviewer': ('review',), 'codex-reviewer': ('review',),
+    'claude-reviewer': ('review',),
     'security-reviewer': ('review',), 'ux-reviewer': ('review',),
     'ui-reviewer': ('review',), 'qa-tester': ('review',), 'verifier': ('verify',),
     'art-director': ('prepare',), 'artist': ('implement', 'repair'), 'art-reviewer': ('review',),
@@ -62,7 +62,7 @@ class WorkflowDefinition:
             raise ConfigurationError('task_type: unsupported type')
         if type(self.max_repairs) is not int or not 0 <= self.max_repairs <= 3:
             raise ConfigurationError('max_repairs: choose an integer from 0 to 3')
-        if not self.reviewers or not any(s.profile in ('claude-reviewer', 'codex-reviewer') for s in self.reviewers):
+        if not self.reviewers or not any(s.profile == 'claude-reviewer' for s in self.reviewers):
             raise ConfigurationError('reviewers: at least one code reviewer is required')
         stages = [(s, 'review') for s in self.reviewers]
         stages += [(getattr(self, kind), kind) for kind in ('prepare', 'implement', 'verify', 'repair')]

@@ -14,13 +14,13 @@ NEEDS = dict(art=False, audio=False, ui=False, ux=False)
 class QATesterPanel(unittest.TestCase):
     def test_integration_gets_the_qa_tester_only_when_opted_in(self):
         integration = dict(id='integration', needs=NEEDS, risk='normal')
-        self.assertIn('qa-tester', ProjectController._panel(['claude-reviewer'], integration, {}, True))
-        self.assertNotIn('qa-tester', ProjectController._panel(['claude-reviewer'], integration, {}, False))
-        self.assertNotIn('qa-tester', ProjectController._panel(['claude-reviewer'], integration, {}))   # existing callers keep the old panel
+        self.assertIn('qa-tester', ProjectController._panel(integration, {}, True))
+        self.assertNotIn('qa-tester', ProjectController._panel(integration, {}, False))
+        self.assertNotIn('qa-tester', ProjectController._panel(integration, {}))   # existing callers keep the old panel
 
     def test_no_small_task_is_ever_play_tested(self):
         for risk in ('normal', 'high'):
-            panel = ProjectController._panel(['claude-reviewer'], dict(id='player-movement', needs=NEEDS, risk=risk), {}, True)
+            panel = ProjectController._panel(dict(id='player-movement', needs=NEEDS, risk=risk), {}, True)
             self.assertNotIn('qa-tester', panel)
 
     def test_a_code_repair_reruns_the_qa_tester(self):

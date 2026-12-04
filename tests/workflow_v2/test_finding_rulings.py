@@ -80,7 +80,7 @@ class RulingTests(unittest.TestCase):
     def test_a_ruling_is_scoped_to_its_task_files_and_reviewer(self):
         self.assertEqual(self.gate([PIVOT_F1], task='other-task').decision, 'human_review')
         self.assertEqual(self.gate([OTHER_FILE]).decision, 'human_review')
-        other = evaluate_cycle(WRITER, [VERIFIER, result([PIVOT_F1.replace('claude-reviewer', 'codex-reviewer')], 'codex-reviewer')], None, 3, 3,
+        other = evaluate_cycle(WRITER, [VERIFIER, result([PIVOT_F1.replace('claude-reviewer', 'security-reviewer')], 'security-reviewer')], None, 3, 3,
                                dict(task_id='scene-env-wiring', rulings=self.project['rulings']))
         self.assertEqual(other.decision, 'human_review')
 

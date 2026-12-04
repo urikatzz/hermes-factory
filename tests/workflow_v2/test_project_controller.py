@@ -480,14 +480,10 @@ class ProjectControllerTests(unittest.TestCase):
         self.board.complete(self.only('verifier'));self.tick()
         self.assertEqual(self.panel(),['claude-reviewer','security-reviewer'])
 
-    def test_second_code_reviewer_joins_only_high_risk_tasks_and_integration(self):
-        self.definition['reviewers'].append(dict(key='codex-reviewer',kind='review',profile='codex-reviewer',instructions=''))
-        self.conn.execute('UPDATE factory_workflow_roots SET definition=?',(json.dumps(self.definition),))
+    def test_one_code_reviewer_even_on_high_risk_tasks_and_integration(self):
         risky=dict(CODE,id='auth',risk='high',dependencies=['code'])
         self.plan(tasks=[CODE,risky])
-        expected=[['claude-reviewer','security-reviewer'],['claude-reviewer','codex-reviewer','security-reviewer'],
-                  ['claude-reviewer','codex-reviewer','security-reviewer']]
-        for panel in expected:
+        for panel in [['claude-reviewer','security-reviewer']]*3:
             self.board.complete(self.only('developer'));self.tick()
             self.board.complete(self.only('verifier'));self.tick()
             self.assertEqual(self.panel(),panel)
@@ -1238,7 +1234,7 @@ class ProjectControllerTests(unittest.TestCase):
     def test_the_panel_never_drops_the_art_reviewer_from_the_final_integration(self):
         from factory_dashboard.project_controller import ProjectController
         task = dict(id='integration', needs=dict(art=True, audio=False, ui=True, ux=False), risk='normal')
-        panel = ProjectController._panel(['claude-reviewer', 'art-reviewer', 'ui-reviewer'], task, dict(style_only=True))
+        panel = ProjectController._panel(task, dict(style_only=True))
         self.assertIn('art-reviewer', panel)
 
     def test_stages_after_a_task_that_amended_the_style_bible_are_told_the_plans_style_hash_is_stale(self):
