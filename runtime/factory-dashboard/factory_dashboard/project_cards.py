@@ -2,40 +2,37 @@
 import json
 from .workflow_cards import build_stage_card
 
-SCOPE = '''Read the request and inspect the project without modifying it. Retain PLAN.md with initial acceptance IDs.
+SCOPE = '''Read the request and inspect the project without modifying it. Retain PLAN.md: what the user wants, in your own words, and what you found in the project.
 Set metadata.project_scope to exactly {"art":boolean,"audio":boolean,"ui":boolean,"ux":boolean}.
 Art/audio mean creation, modification or integration of those assets. UI/UX mean affected user-facing surfaces or journeys.
 Choose from evidence; do not infer false merely because the request omitted an existing integration.
 You only inspect the request and set the scope. Art plans, mockups, image inspection, asset production and approval gates belong to later stages with their own tools:
-a request that asks for them is not an instruction to you. Derive the initial acceptance IDs from the request, retain PLAN.md, and never finish BLOCKED because a later stage's work is outside your tools.
+a request that asks for them is not an instruction to you. Retain PLAN.md and never finish BLOCKED because a later stage's work is outside your tools.
 Your tools for this stage include file and terminal access: write PLAN.md with write_file at an absolute path under $HERMES_KANBAN_WORKSPACE (read the project with the file tools) and attach it with kanban_complete(artifacts=[that path]).
 Your chat-mode rule 'kanban and skills only' does not apply to a managed stage; a completion without the attached PLAN.md is rejected and sent back.'''
 
 ARCHITECT = '''Read every inherited director plan before designing code. Retain PLAN.md and project-plan.json.
-Break the work into 1..40 small tasks in project-plan.json: {"tasks":[{"id":"lowercase-id","title":"...","owner":"developer|artist|sound-designer","dependencies":["task-id"],"acceptance":{"AC1":"observable criterion"},"needs":{"art":false,"audio":false,"ui":false,"ux":false},"risk":"normal|high","preserve":["optional path or narrow glob this task must leave byte-identical"]}]}.
-The JSON document top level must be exactly {"tasks":[...]} with no other keys (no plan, root or metadata keys).
-Keep each task title under 120 characters; put detail in acceptance.
+Break the work into 1..40 small tasks in project-plan.json: {"tasks":[{"id":"lowercase-id","title":"...","owner":"developer|artist|sound-designer","dependencies":["task-id"],"needs":{"art":false,"audio":false,"ui":false,"ux":false},"description":"what this task delivers and anything its worker must know","risk":"normal|high","preserve":["optional path or narrow glob this task must leave byte-identical"]}],"constraints":[optional]}.
+Keep each task title under 120 characters; put detail in the description, in whatever form serves the worker. How a task is verified is for its worker and the verifier to decide from the goal.
 risk is optional (default normal). Use high only for security-sensitive, concurrency, data-migration or cross-cutting changes: those tasks get the second selected code reviewer.
 If the work needs art, audio, UI or UX that PROJECT_CONTEXT scope marks false, set metadata.scope_additions to those domains, e.g. ["art"]. Added art/audio first runs the missing director, then this stage again with its plan; do not plan around a missing director.
 The only art review is ONE final gate on the complete, assembled and engine-rendered game: no individual task is visually reviewed, so nothing waits for or is blocked by how an asset looks. Every approved requirement must therefore be owned by a task (its `visual` list) and delivered completely there; a required element that no task owns sends the project back to planning when the final review finds it missing.
 For asset tasks state the world size and placement or scale reference where the plan or the approved reference gives them; an unspecified pixel size is an implementation decision for the artist, not a gap to fill and not a new mandatory field.
-Before writing tasks, load the task-writing skill and follow it: the engine no longer rejects plans for coverage, wording or length, so you check those yourself.
-Every PLAN.md AC must be covered by at least one task; use the same AC IDs in task acceptance.
+Before writing tasks, load the task-writing skill. Together the tasks must deliver everything the user asked for; nobody checks the plan before tasks start, so that is on you.
 Asset tasks precede code tasks that integrate their output: declare those dependencies explicitly.
-Plans must preserve the directors' asset paths, visual/audio criteria, and code integration contracts.
-The engine also runs a final integration cycle over every project AC. No code or asset writes in this stage.
-No reviewer checks this plan before tasks start, so check it yourself against the task-writing skill.'''
+Plans must preserve the directors' asset paths, visual and audio intent, and code integration contracts.
+The engine also runs a final integration cycle that assembles the whole product and checks it against the request. No code or asset writes in this stage.'''
 
 REPLAN = '''This is a revision of the earlier plan; PROJECT_CONTEXT.replan gives the reason, the failing task and its findings.
-Load the task-writing skill first. Correct the plan defect: fix wrong or untestable acceptance criteria, split oversized tasks, add missing tasks or dependencies.
+Load the task-writing skill first. Correct the plan defect: fix a wrong or unclear task, split oversized tasks, add missing tasks or dependencies.
 Tasks in PROJECT_CONTEXT.completed_tasks already passed: keep each of them in project-plan.json exactly as captured.
-Do not weaken an acceptance criterion merely so failing work passes; do not change director intent.
-A revision inherits nothing from the earlier round's files: write PLAN.md, project-plan.json and reference-inspection.json again in full, including the top-level "role_findings" of reference-inspection.json (one "carry" entry per approved requirement). Re-check that every task lists in its "visual" only ids that its own acceptance text names, that each criterion is at most 1000 characters, and that metadata.cycle is the cycle in your card header.'''
+Do not lower what a task must deliver merely so failing work passes; do not change director intent.
+A revision inherits nothing from the earlier round's files: write PLAN.md, project-plan.json and reference-inspection.json again in full, including the top-level "role_findings" of reference-inspection.json (one "carry" entry per approved requirement), and set metadata.cycle to the cycle in your card header.'''
 
 APPROVED_REFERENCES = '''Approved references. PROJECT_CONTEXT.approved_references lists human-approved visual references (path, sha256, roles, requirement ids V*, any
 human-approved deferrals). Authority order, highest first: human-approved decisions and references > GDD > style bible and architecture > implementation
 plan > implementation and tests. A lower layer may refine a higher one; it may never contradict, replace or silently drop it. A style bible rule, plan
-step or acceptance criterion that forbids, defers or excludes something an approved reference shows is a defect in that lower layer, never a reason to
+step or task that forbids, defers or excludes something an approved reference shows is a defect in that lower layer, never a reason to
 build less. Roles: visual_reference = how the game must look (authoritative); production_asset = may be shipped; immutable = never edited; example =
 illustrative only. One file can be an immutable visual reference and still not a production asset: "do not ship it" never means "do not follow it".
 Milestone semantics: grey-box means gameplay scope and asset fidelity may be simplified; everything that is implemented now follows the approved reference's
@@ -51,7 +48,7 @@ for the approved direction.'''
 ROLE_FINDINGS = dict(
     achieve='''Role findings (art director): for each approved requirement id add {"kind":"achieve","requirement_id":"V1","finding":"what the image shows for it and exactly how the game will reproduce it","subject":"generated"|"procedural"|"hybrid","region":[x,y,w,h]} (generated = image-generation assets, procedural = built in code or the engine).''',
     carry='''Role findings (architect): for each approved requirement id add {"kind":"carry","requirement_id":"V1","finding":"what the image shows for it and why this task delivers it","subject":"<id of a task in project-plan.json whose \"visual\" list contains it>","region":[x,y,w,h]}.''',
-    plan_check='''Role findings (plan reviewer): for each approved requirement id add {"kind":"plan_check","requirement_id":"V1","verdict":"faithful"|"weakened"|"missing","finding":"what the image shows and how the plan's tasks, bible and acceptance reproduce, weaken or omit it","region":[x,y,w,h]}. A weakened or missing requirement also needs a BLOCKER or HIGH finding that names its id.''',
+    plan_check='''Role findings (plan reviewer): for each approved requirement id add {"kind":"plan_check","requirement_id":"V1","verdict":"faithful"|"weakened"|"missing","finding":"what the image shows and how the plan's tasks and bible reproduce, weaken or omit it","region":[x,y,w,h]}. A weakened or missing requirement also needs a BLOCKER or HIGH finding that names its id.''',
     render_check='''Role findings (art reviewer): for each approved requirement id add {"kind":"render_check","requirement_id":"V1","verdict":"matches"|"differs","subject":"<name of a retained rendered screenshot>","finding":"what the reference shows there and what the screenshot shows","region":[x,y,w,h]}. A differs verdict needs a BLOCKER or HIGH finding naming the id and the verdict CHANGES_REQUIRED.''')
 
 ART_PLAN = '''Art plan content (the human approves this before anything is built). PLAN.md needs a markdown heading for each of: how the approved visual direction will be achieved; the
@@ -78,14 +75,14 @@ Attach it as a completion artifact. The controller verifies your session log: a 
 correctly formatted JSON file without the tool calls is rejected. If you cannot open images, finish BLOCKED with blocked_reason naming the missing vision capability; never guess.'''
 
 VISUAL_TRACE = '''Visual traceability: every approved requirement (V ids in approved_references, minus human-approved deferrals) must appear in PLAN.md, in the style
-bible rules it affects, and in at least one task: add "visual":["V1",...] to that task in project-plan.json AND state each id in that task's acceptance text.
+bible rules it affects, and in the "visual" list of the task in project-plan.json that delivers it.
 If the existing style bible (art/style/STYLE.md) forbids, defers or excludes anything an approved reference shows, plan an artist task that amends it:
-list the contradicted ids in its "visual", and name the bible path in its acceptance. Never carry a contradicting rule forward.'''
+list the contradicted ids in its "visual", and name the bible path in its title or description. Never carry a contradicting rule forward.'''
 
-REFERENCE_AUDIT = '''Reference audit (mandatory): compare each derived rule and acceptance criterion with the approved references and the GDD. Every rule, step or
-criterion that forbids, defers, excludes or weakens something an approved reference shows is a BLOCKER finding "contradicts <V id>: <rule>" with
+REFERENCE_AUDIT = '''Reference audit (mandatory): compare each derived rule and task with the approved references and the GDD. Every rule, step or
+task that forbids, defers, excludes or weakens something an approved reference shows is a BLOCKER finding "contradicts <V id>: <rule>" with
 finding class architectural. Write the audit as a "Reference audit" section of PLAN-REVIEW.md listing each requirement id and where the plan carries it.
-The controller also runs a deterministic contradiction scan over operative rules (style bible, style.json, task acceptance): a rule it flags cannot be approved.
+The controller also runs a deterministic contradiction scan over operative rules (style bible, style.json, task titles and descriptions): a rule it flags cannot be approved.
 Scan adjudication: PROJECT_CONTEXT.explained_scan_candidates lists lines of plan prose the scan flagged and the author explained (id, text, explanation). Rule on every one in a retained
 scan-adjudication.json: {"schema":"factory-scan-adjudication/v1","adjudications":[{"id":"<id>","verdict":"contradiction"|"benign"|"ambiguous","quote":"<15+ characters of the flagged text>",
 "rationale":"<40+ characters, judged against the approved image and the surrounding text>"}]}. A contradiction also needs a BLOCKER/HIGH finding naming the id; ambiguous goes to the human.'''
@@ -99,10 +96,10 @@ Use QARegistry.Rng for gameplay randomness. A game that only starts on the first
 
 QA_TESTER = '''You are the QA tester: play the integrated Unity game and try to prove it does not work. Follow the unity-qa skill; drive Unity only through the
 `unity` CLI (never MCP, never by editing scene, prefab or asset files), and pass --project-path PROJECT_DIR on every call.
-Run, in order: preconditions, the deterministic tier (PlayMode tests for every TASK acceptance ID that describes behaviour), the live smoke tier
+Run, in order: preconditions, the deterministic tier (PlayMode tests for the behaviour the request and the tasks describe), the live smoke tier
 (the game advances, does not progress or fail before the first input, no exceptions), then exploration with the game paused and stepped one tick at a time.
 Always restore the Editor in a finally (playmode stop, set_auto_tick --enabled false, set_run_in_background --enabled false).
-Report each defect as a finding against the source file responsible, e.g. F1|HIGH|AC3|Assets/Scripts/Player.cs|snake dies before the first input (seed 42, steps: ...),
+Report each defect as a finding against the source file responsible, e.g. F1|HIGH|Assets/Scripts/Player.cs|snake dies before the first input (seed 42, steps: ...),
 with the seed and input log needed to reproduce it. Retain qa/report.json and the screenshots as artifacts.
 A game without the QA hook (no `qa` command group) is a finding against the integration (BLOCKER, path Packages/manifest.json), not a pass.
 An Editor that will not start, a signed-out Unity account or an unreachable Pipeline server is a tool gap: report it in tool_incidents, never as a pass.
@@ -118,25 +115,24 @@ whole screenshot compares with the whole reference: would the human who approved
 Every requirement passing does not make the result acceptable: reject when the overall result does not read as the approved look. Never cite a factory mockup.'''
 
 PLAN_REVIEW = '''Review the architect's PLAN.md and project-plan.json against the request, scope and inherited director plans. Read-only.
-Check: every request requirement maps to an acceptance criterion; each criterion is observable and testable; tasks are small,
-correctly owned and ordered; dependencies are complete; director asset paths and criteria are preserved; scope booleans are right.
-Retain PLAN-REVIEW.md. Report defects in metadata.findings as "F<n>|SEVERITY|AC or -|task-id|problem and required change".
-BLOCKER/HIGH (and MEDIUM tied to an AC) return the plan to the architect; use LOW/NIT for suggestions.
+Check: the tasks together deliver everything the request needs; tasks are small, clear, correctly owned and ordered; dependencies are complete;
+director asset paths and intent are preserved; scope booleans are right.
+Retain PLAN-REVIEW.md. Report defects in metadata.findings as "F<n>|SEVERITY|task-id|problem and required change".
+BLOCKER/HIGH return the plan to the architect; use MEDIUM/LOW/NIT for suggestions.
 Classify every finding in metadata.finding_classes {"F1":"correction"|"architectural"}: correction = a localized wording, metadata or consistency defect
-that can be fixed without changing any task, owner, dependency, need or acceptance criterion; architectural = anything else. When unsure, say architectural.
-Use the inherited project acceptance IDs in ac_ids and finish DONE; this stage creates no plan of its own.'''
+that can be fixed without changing any task, owner, dependency or need; architectural = anything else. When unsure, say architectural.
+Finish DONE; this stage creates no plan of its own.'''
 
 PLAN_CORRECTION = '''Targeted plan correction (not a replan). The findings below are localized wording, metadata or consistency defects of the approved plan.
 Correct only what they name, in PLAN.md and in project-plan.json constraints; keep every valid part. You must NOT change any task, id, title, owner, dependency,
-need, risk or acceptance criterion, add or remove tasks, or weaken anything. Integrity baselines (hashes, sizes) already in the plan stay exactly as they are,
+need or risk, add or remove tasks, or weaken anything. Integrity baselines (hashes, sizes) already in the plan stay exactly as they are,
 labelled as the baseline; report corrected or current values separately, measured from disk read-only, never in place of the baseline. Re-attach PLAN.md and
-project-plan.json (tasks unchanged) and finish DONE with the inherited project ac_ids.'''
+project-plan.json (tasks unchanged) and finish DONE.'''
 
 PLAN_CORRECTION_REVIEW = '''Focused plan-correction review (read-only). Check ONLY (1) that each listed finding is resolved by the corrected PLAN.md and project-plan.json, and
-(2) the requirements directly affected by the correction (the acceptance criteria and sections the findings name). Do not reopen unrelated parts of the plan and do
-not raise new wording nits. Retain PLAN-REVIEW.md. Report in metadata.findings, as "F<n>|SEVERITY|AC or -|where|problem", only a listed finding that is still unresolved
-or a defect the correction itself introduced. Set metadata.plan_defect if the correction changed the architecture or an acceptance criterion. Finish DONE with the
-inherited project ac_ids.'''
+(2) the parts directly affected by the correction (the tasks and sections the findings name). Do not reopen unrelated parts of the plan and do
+not raise new wording nits. Retain PLAN-REVIEW.md. Report in metadata.findings, as "F<n>|SEVERITY|where|problem", only a listed finding that is still unresolved
+or a defect the correction itself introduced. Set metadata.plan_defect if the correction changed the architecture. Finish DONE.'''
 
 SUPERSEDED = '''Earlier attempts of this stage ({ids}) are superseded. Their verdicts and MANIFEST values do not describe the current state, and the "Recent work" list in your context may still show them as DONE. Only the BASELINE and MANIFEST fields in this card's header apply: BASELINE none means there is no baseline to check, so never run fw.py check --expect with a manifest taken from an earlier attempt or from a "Recent work" entry. Work from the files as they are now.'''
 
@@ -161,38 +157,39 @@ OWNED_CHECK = '''Start-of-stage check for this repair: OWNED_PATHS {owned}. The 
 baseline manifest because an earlier attempt already changed it; that is accepted and recorded. Any other difference, a missing file, or a baseline sha12 mismatch still fails: finish BLOCKED with the output. Copy the `start_check` object from fw's output into your metadata.start_check unchanged.
 If you finish BLOCKED before you edited anything, never run `fw.py manifest` (it would overwrite the baseline manifest on disk); report the BASELINE value as manifest_sha12.'''
 
-ART_FIT = '''Fit mode (required for every asset you fit): choose it from the asset's own criterion. Full-bleed art (a wall, floor, backdrop, band, tile, or anything its criterion requires to cover an area) is fitted with
+ART_FIT = '''Fit mode (required for every asset you fit): choose it from what the asset is for. Full-bleed art (a wall, floor, backdrop, band, tile, or anything that must cover an area) is fitted with
 `sprite_fit.py ... --coverage opaque`: every pixel is kept and the target is covered exactly (no background removal, no padding). An isolated sprite (character, prop, door, platform, glyph, effect) keeps the default
-`--coverage cutout`. If unsure use `--coverage auto --hint "<asset name and its criterion>"`. After the fit read its JSON (`opaque` must be 1.0 for an opaque asset, and the size the class size) and look at the result with vision_analyze.
+`--coverage cutout`. If unsure use `--coverage auto --hint "<asset name and what it is for>"`. After the fit read its JSON (`opaque` must be 1.0 for an opaque asset, and the size the class size) and look at the result with vision_analyze.
 A fit that erased or padded a required property is a TOOL-MODE error, never a failed generation: use the supported option the tool names (it exits 3 with the fix) and do not finish BLOCKED for it. For a cutout also read FIT's `edge_contact` (all false) and `fragment_count` (0): clear stray groups with --drop-fragments-below <px> and keep --margin so the sprite is never cropped at an edge; the verifier fails a cropped edge or a stray fragment.
 Before you say a tool cannot do something run it with
 --help and try its supported options. Only if a tool still destroys a required property after its supported options, finish BLOCKED with metadata.tool_defect set to one sentence naming the tool, the exact command and flags tried and the property measured.'''
 
-PLAN_BLOCKED = '''If the task plan or an acceptance criterion is wrong, contradictory or untestable, or the available tools cannot express it, do not work around it and do not weaken the criterion:
-finish VERDICT=BLOCKED with blocked_reason naming the criterion and why. The project then stops for a human, who decides. Nothing is sent back to the architect.'''
+PLAN_BLOCKED = '''If the task itself is wrong or contradicts the request or an approved constraint, say so: finish VERDICT=BLOCKED with blocked_reason naming the
+contradiction and what would resolve it, and metadata.plan_defect with one sentence on the plan defect. Do not quietly deliver less than the request needs.
+An ambiguity you can resolve sensibly from the request, the plans and the project is yours to resolve: decide, record the decision in your report, and finish the work.'''
 
-PLAN_FINDING = '''If a criterion itself is wrong or untestable rather than the implementation, say so in a finding that names the criterion. Repairs are bounded; when the limit is
-reached the project stops for a human, who decides. Nothing is sent back to the architect.'''
+PLAN_FINDING = '''If the task itself is wrong rather than the implementation, say so in a finding that names the task and set metadata.plan_defect. Repairs are bounded; when the limit is
+reached the project stops for a human, who decides.'''
 
-PREPARE_OUTPUT = 'Create PLAN.md with numbered AC1..ACn and a Manifest include list. Attach PLAN.md; do not modify PROJECT_DIR.'
+PREPARE_OUTPUT = 'Create PLAN.md with your plan and a Manifest include list. Attach PLAN.md; do not modify PROJECT_DIR.'
 
-DIRECTOR = '''Read the request and inherited scope. Retain PLAN.md with observable director criteria, target asset paths,
+DIRECTOR = '''Read the request and inherited scope. Retain PLAN.md with your direction, target asset paths,
 style bible references, integration constraints, and how the final result will be compared.
 Art: include visual references and specify intended in-engine appearance. Every asset class needs at least one reference image in the style bible: review scores each render against it and blocks below 80% similarity. Audio: specify audible intent and listening examples.
 Read any existing bible without changing its approved rules. If the required bible is absent, propose a style-bible creation task
-before asset production, with validation criteria, class limits, and references; do not require a separate preexisting project.
+before asset production, with class limits and references; do not require a separate preexisting project.
 Do not approve the assets or implement them in this planning stage.
 A human must approve the art director's plan before architecture starts. If PROJECT_CONTEXT.human_feedback is present,
 a human rejected the previous plan: revise it to address that feedback.'''
 
 TOOL_INCIDENTS = '''Tool incidents: when the safety guard refuses a command or a tool is missing, first use an approved alternative that gives the same
 evidence (file tools, a script file, a narrower command). Record every refusal, resolved or not, in metadata tool_incidents:
-[{command, reason (safety_guard|missing|timeout|other), required (true if an acceptance criterion needs it), resolved (true only if the
-alternative produced the evidence), alternative (what worked, else ""), affected_criteria ([AC ids])}]. Only an unresolved required tool
-is blocked work: also list it in blocked_tools and mark the affected criteria unverified:environment. A resolved or optional incident never is.'''
+[{command, reason (safety_guard|missing|timeout|other), required (true if the stage cannot establish its result without it), resolved (true only if the
+alternative produced the evidence), alternative (what worked, else ""), affects (optional: what it kept you from checking)}]. Only an unresolved required tool
+is blocked work: also list it in blocked_tools (a verifier also sets environment_blocked). A resolved or optional incident never is.'''
 
 SPEC_CONSTRAINTS = '''Approved constraints: PROJECT_CONTEXT.constraints lists the requirements the plan and the human fixed, each with an id and a kind
-(immutable paths, palette, layout, architecture, behavior, acceptance). Respect all of them. Before you implement a repair, check that it
+(immutable paths, palette, layout, architecture, behavior). Respect all of them. Before you implement a repair, check that it
 does not violate any constraint. If satisfying a finding would, do not implement it: finish VERDICT=BLOCKED with blocked_reason naming the
 constraint and metadata spec_conflicts [{"constraint":"c_xxxxxxxx","reason":"...","finding":"profile:F1"}]. If a finding you raise can only be
 fixed by violating a constraint, still report it, and add the same spec_conflicts entry so a human decides instead of the repair budget being spent.'''
@@ -205,12 +202,12 @@ or an empty list. Use only constraint ids from the list.'''
 
 COMPARISON = '''Compare the actual result against the inherited director plan, in addition to lint and normal review.
 For art tasks retain rendered asset images; for final integration retain actual in-engine screenshots.
-If perception is unavailable, record it as an unresolved required tool incident (blocked_tools and unverified:environment) in the retained report; do not approve.
+If perception is unavailable, record it as an unresolved required tool incident (blocked_tools) in the retained report; do not approve.
 Retain comparison.json with exactly: schema="factory-comparison/v1", plan_sha256=<director PLAN hash>,
 manifest_sha12=<reviewed manifest>, mode="rendered_asset" (art task) or "rendered_in_engine" (final art),
 source="tool"|"human", outcome="pass"|"fail", criteria=[{rule,expected,observed,outcome:"pass"|"fail"}],
 evidence=[absolute retained image paths]. Include the comparison file and all cited evidence as completion artifacts.
-For a mismatch report actionable findings with the relevant task AC and CHANGES_REQUIRED so the engine invokes the artist.
+For a mismatch report actionable findings naming the asset file and CHANGES_REQUIRED so the engine invokes the artist.
 An unclear or contradictory director plan requires human review; never silently redefine intent.'''
 
 SCENE_GATE = '''Full-scene similarity gate (mandatory, blocking, pass is 80/100). Score the COMPLETE assembled scene against the COMPLETE approved reference, never an isolated sprite.
@@ -232,18 +229,18 @@ matches the reference's framing (same aspect and resolution, orthographic size f
 really delivers it: a missing element is reported as missing and the scene cannot be accepted, whatever it scores. Never claim coverage for an asset that does not exist.'''
 
 NO_VISUAL_JUDGEMENT = '''Do not judge how an art asset looks: its style, texture, palette, composition, level of detail or likeness to a reference. That is judged once, by the final art review of the complete game, and your opinion of it is never a finding at any severity. Review only technical correctness:
-code, data, file validity, import settings, security and what the acceptance criteria require functionally (for an asset: that it exists, loads, has the required size, coverage and opacity). A technical defect in an asset file (corrupt, wrong size, wrong import) is still a finding.'''
+code, data, file validity, import settings, security and what the task requires functionally (for an asset: that it exists, loads, has the required size, coverage and opacity). A technical defect in an asset file (corrupt, wrong size, wrong import) is still a finding.'''
 
 ART_SIZING = '''Sizing: a missing pixel size is never a reason to block. Use a size the task or plan states as written (an explicit size beats any estimate). When none is given: (1) open the approved reference and find the asset's region; (2) take its aspect ratio from that region; (3) take the intended world size from the plan's coordinate mapping, world sizes and scale references (the figure scale, stated unit sizes, centre fractions); (4) run `python3 $HOME/.hermes/factory-skills/worker/art-production/scripts/asset_size.py --aspect <w/h> --world <WxH units>` (it keeps the aspect, scales by the world size, stays inside the class range, 32 to 2048 px per side, and caps the long side at 1024 unless a higher resolution is explicitly required); (5) use its width and height for the fit; (6) record in your report the pixel size, the world size, where each came from and the reasoning. Only a genuinely missing critical requirement that cannot reasonably be derived, or constraints that contradict each other (the tool exits 3 and says so), is a reason to block.'''
 
 BLOCKED_NEEDS_EVIDENCE = '''BLOCKED is a last resort, allowed only after a real attempt, and it needs proof (a refused `python3 -c` or heredoc is not a missing tool: write and change files with the write_file and patch tools, which are always available, and claim a missing tool only with the exact error they returned): put metadata.blocked_evidence = [{"command":"<the exact command or file you tried>","output":"<an excerpt of what it printed, at least 15 characters>"}] in your handoff. The controller
 checks each item against the tool calls and outputs of your own session; a BLOCKED that does not match is sent straight back to you (a bounded retry that costs no repair budget). These are never blockers, because you do them yourself: a missing .factory/include.txt entry (add the path), a plan that is not staged in .factory
-(copy it from the absolute paths on your card), an unspecified pixel size (derive it), a path or filename named in the acceptance text (create it). Make the attempt first; finish the work, or report the exact failure you hit.'''
+(copy it from the absolute paths on your card), an unspecified pixel size (derive it), a path or filename named in the task (create it). Make the attempt first; finish the work, or report the exact failure you hit.'''
 
-VERIFIER_NO_STYLE_JUDGEMENT = '''Verify acceptance criteria that describe how an art asset looks (a palette, a rim light, a texture, a style rule, a likeness to the reference) only through objective, measurable properties: file validity, dimensions, opacity and coverage, cropping at the canvas edge, stray or
-detached fragments, import settings, art lint. Do not fail a criterion because the style or look seems off or because a stylistic effect is not demonstrated by pixel statistics: how the art looks is judged once, by the final art review of the complete game. When the objective parts pass, record the criterion as pass
+VERIFIER_NO_STYLE_JUDGEMENT = '''Verify what a task says about how an art asset looks (a palette, a rim light, a texture, a style rule, a likeness to the reference) only through objective, measurable properties: file validity, dimensions, opacity and coverage, cropping at the canvas edge, stray or
+detached fragments, import settings, art lint. Do not fail work because the style or look seems off or because a stylistic effect is not demonstrated by pixel statistics: how the art looks is judged once, by the final art review of the complete game. When the objective parts pass, pass them
 and say which stylistic parts are left to the final review. A cropped sprite, stray fragments, a wrong size or lost transparency are technical defects and still fail.
-Engine import settings (sprite pivot, pixels per unit, filter mode, the .meta files Unity writes when it imports an asset) are applied by the scene assembly at final integration, not by an asset task: a missing .meta or an import setting that no asset-task file can carry is never an unverified-harness failure or a finding for the asset task; note it as left to final integration.'''
+Engine import settings (sprite pivot, pixels per unit, filter mode, the .meta files Unity writes when it imports an asset) are applied by the scene assembly at final integration, not by an asset task: a missing .meta or an import setting that no asset-task file can carry is never a harness gap or a finding for the asset task; note it as left to final integration.'''
 
 SOURCE_IS_YOURS = '''Source already in the checkout is yours to repair. If a compile or test gate fails because of code that was there when you started (a half-finished edit from an earlier attempt, minified or
 single-line files, a renamed method whose callers were not updated), reading the failure, repairing that code and re-running the gate IS the task: it is never a blocker, and "the source is hard to read" is not a
@@ -264,13 +261,23 @@ Separate project defects from reusable improvements to Factory prompts, tooling,
 For every proposal give the observed problem, evidence, proposed change, expected benefit and how to validate it.
 Work read-only in scratch. Do not change Factory settings, prompts, profiles, code, or templates; do not publish.
 This is retrospective reporting, not PLAN preparation: retain RETRO.md, not a replacement project plan.
-Use inherited project acceptance IDs in ac_ids and finish DONE, or BLOCKED with the exact missing capability.'''
+Finish DONE, or BLOCKED with the exact missing capability.'''
+
+VERIFY = '''Verify the delivered work against the exact cumulative manifest: does it do what the TASK and the user's request need, and does nothing it touched break?
+Choose the methods that fit this work (tests, builds, running it, rendering it, reading the output, lint gates) and run the release audit. Report what you checked and how in metadata.verification
+(free form) and in your retained report. Verdict PASS when the work does what it should; FAIL otherwise, with one finding per problem ("F<n>|SEVERITY|file|what is wrong and how you saw it").
+Record repair_domains (code/art/audio) for failed asset or integration checks. When the project lacks a test or probe hook a developer could add, list it in metadata.harness_gaps;
+when something essential cannot be checked because a tool or environment is missing, set metadata.environment_blocked true and name it in environment_gaps {"what": "missing tool"}. A missing tool is never a pass.
+Never use inline interpreter flags such as python -c or node -e (the safety guard blocks them): read files with the file tools or run a script file.'''
+
+INTEGRATION_GOAL = ('Assemble every task\'s output into the complete product and make it work as a whole: it does what the user\'s request asks, the directors\' '
+                    'plans are delivered, and nothing a task built is lost or broken by another. Fix integration problems you find.')
 
 
 def project_card(definition, stage, cycle, context, inputs, project, task=None):
     card = build_stage_card(definition, stage.key, cycle, context, inputs, stage_spec=stage)
     details = dict(scope=project.get('scope'), director_and_architecture_plans=project.get('plans', []),
-                   task=task, project_ac_ids=project.get('ac_ids', []),
+                   task=task,
                    completed_tasks=project.get('completed', []), terminal=project.get('terminal'))
     if project.get('references') and stage.key != 'project-scope':
         details['approved_references'] = project['references']
@@ -285,34 +292,32 @@ def project_card(definition, stage, cycle, context, inputs, project, task=None):
         details['human_approvals'] = project['approvals']
     if stage.profile in project.get('director_feedback', {}):
         details['human_feedback'] = project['director_feedback'][stage.profile]
-    if task and project.get('work', {}).get('attribution'):
-        details['repair_attribution'] = project['work']['attribution']
     if project.get('recovery_note'):
         details['human_recovery_note'] = project['recovery_note']
     if task:
         from .project_decisions import constraints_of
         shown = constraints_of(project)
         if shown:
-            details['constraints'] = [{k: c[k] for k in ('id', 'kind', 'reason', 'preserve', 'paths', 'colors', 'rules', 'acs') if c.get(k)} for c in shown]
+            details['constraints'] = [{k: c[k] for k in ('id', 'kind', 'reason', 'preserve', 'paths', 'colors', 'rules') if c.get(k)} for c in shown]
     if project.get('handoff_rejections', {}).get(stage.key):
         details['previous_handoff_rejected'] = project['handoff_rejections'][stage.key]
     if project.get('waivers'):
         # Reviewers keep reporting the true result; the gate applies the human's scoped waiver and keeps the original finding.
-        details['human_waivers'] = [{k: w[k] for k in ('id', 'ac', 'path', 'source', 'reason')} for w in project['waivers']]
+        details['human_waivers'] = [{k: w[k] for k in ('id', 'path', 'source', 'claim', 'reason') if w.get(k)} for w in project['waivers']]
     if task:
         from .finding_rulings import card_view
         rulings = card_view(project, task['id'])
         if rulings:
             # The gate enforces these itself; reviewers are shown them so they report new evidence instead of repeating a decided claim.
             details['human_rulings'] = rulings
-            details['human_rulings_rule'] = ('A finding on these files and this criterion that makes the same claim was already decided by a human, '
+            details['human_rulings_rule'] = ('A finding on these files that makes the same claim was already decided by a human, '
                                              'with the evidence shown. Do not re-raise it unless you cite evidence the ruling did not consider; '
                                              'report genuinely different defects as usual. A reopened ruling no longer applies because its files changed.')
     if project.get('constraints'):
         details['human_constraints'] = [{k: c[k] for k in ('preserve', 'reason')} for c in project['constraints']]
     text = '\nPROJECT_WORKFLOW_VERSION 2\nPROJECT_CONTEXT ' + json.dumps(details, sort_keys=True)
     if task:
-        text += '\nOnly the TASK acceptance IDs apply to this cycle. Inherit the directors\' plans and architecture; do not substitute current defaults.'
+        text += '\nThis cycle is about the TASK. Inherit the directors\' plans and architecture; do not substitute current defaults.'
         text += '\nPreserve outputs of completed tasks. Keep the cumulative manifest so the final integration snapshot includes the whole project.'
         card['title'] = task['title'] + ' · ' + card['title']
     if stage.key == 'project-plan-review':
@@ -320,8 +325,6 @@ def project_card(definition, stage, cycle, context, inputs, project, task=None):
     if stage.profile == 'factory-retro':
         card['body'] = card['body'].replace(PREPARE_OUTPUT, 'Create RETRO.md; do not modify PROJECT_DIR.')
         text += '\nPROJECT_HISTORY ' + json.dumps(project.get('history', []), sort_keys=True)
-        if not project.get('ac_ids'):
-            text += '\nNo project ACs were captured before failure. Use retrospective-only AC1: retain an evidence-backed RETRO.md; this cannot establish product acceptance.'
     card['body'] += text
     if stage.profile == 'factory-retro':
         card['skills'].append('factory-retro')

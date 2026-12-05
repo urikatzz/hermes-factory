@@ -11,15 +11,15 @@ from factory_dashboard.workflow_gate import evaluate_cycle
 from factory_dashboard.workflow_handoffs import StageResult
 
 META = 'Assets/Art/Room01/door-open.png.meta'
-PIVOT_F2 = 'code-reviewer:F2|HIGH|AC3|' + META + ':136-137|Sprite-level pivot stored (0,0); the sprite will not be centred'
+PIVOT_F2 = 'code-reviewer:F2|HIGH|' + META + ':136-137|Sprite-level pivot stored (0,0); the sprite will not be centred'
 PIVOT_F1 = 'code-reviewer:F1|HIGH|AC3|' + META + ':140 (also wall-backdrop meta)|Stored sprite pivot (0,0) contradicts the importer spritePivot (0.5,0.5)'
-PIVOT_REPHRASED = 'code-reviewer:F4|BLOCKER|AC3|' + META + '|The alignment data leaves the door anchored at its corner'
-NEW_DEFECT = 'code-reviewer:F3|HIGH|AC3|' + META + ':12|Texture compression is set to uncompressed RGBA32, doubling memory'
-OTHER_FILE = 'code-reviewer:F1|HIGH|AC3|Assets/Art/Room01/platform.png.meta:136|Sprite-level pivot stored (0,0)'
+PIVOT_REPHRASED = 'code-reviewer:F4|BLOCKER|' + META + '|The alignment data leaves the door anchored at its corner'
+NEW_DEFECT = 'code-reviewer:F3|HIGH|' + META + ':12|Texture compression is set to uncompressed RGBA32, doubling memory'
+OTHER_FILE = 'code-reviewer:F1|HIGH|Assets/Art/Room01/platform.png.meta:136|Sprite-level pivot stored (0,0)'
 
 
 def ruling(**overrides):
-    return {**dict(task='scene-env-wiring', ac='AC3', paths=[META], source='code-reviewer', claim=['pivot', 'alignment'],
+    return {**dict(task='scene-env-wiring', paths=[META], source='code-reviewer', claim=['pivot', 'alignment'],
                    verdict='false_positive', reason='Alignment 0 is Center; Unity ignores the stored pivot unless alignment is Custom (9)',
                    evidence=[dict(kind='test', ref='Room01PresentationTests.SavedScene_PaintedSpritesHaveCentredPivot',
                                   summary='EditMode 6/6 passed; sprite.pivot == rect/2 on the loaded sprites')],
@@ -31,9 +31,9 @@ def result(findings, profile='code-reviewer'):
                                                     source_profile=profile, findings=[f.split(':', 1)[1] for f in findings]))
 
 
-WRITER = StageResult(True, '', 'write', 1, dict(verdict='DONE', manifest_sha12='abcdef123456', ac_ids=['AC3']))
-VERIFIER = StageResult(True, '', 'verify', 1, dict(verdict='PASS', manifest_sha12='abcdef123456', source_profile='verifier', ac_ids=['AC3'],
-                                                   ac_results={'AC3': 'pass'}, release_audit='PASS', findings=[], failed_checks=[], checks_failed=0))
+WRITER = StageResult(True, '', 'write', 1, dict(verdict='DONE', manifest_sha12='abcdef123456'))
+VERIFIER = StageResult(True, '', 'verify', 1, dict(verdict='PASS', manifest_sha12='abcdef123456', source_profile='verifier',
+                                                   release_audit='PASS', findings=[], failed_checks=[], checks_failed=0))
 
 
 class RulingTests(unittest.TestCase):
@@ -130,7 +130,7 @@ class RulingTests(unittest.TestCase):
     # validation
     def test_invalid_rulings_are_refused(self):
         bad = [dict(paths=['*']), dict(paths=['Assets/**/*.meta']), dict(paths=['missing.meta']), dict(paths=['../x']), dict(claim=[]),
-               dict(evidence=[]), dict(verdict='maybe'), dict(reason='short'), dict(task='Bad Task'), dict(ac='all'), dict(extra=1)]
+               dict(evidence=[]), dict(verdict='maybe'), dict(reason='short'), dict(task='Bad Task'), dict(extra=1)]
         for overrides in bad:
             with self.subTest(overrides=overrides), self.assertRaises(ConfigurationError):
                 fr.normalize_rulings([ruling(**overrides)], 'n', self.dir)
@@ -141,3 +141,15 @@ class RulingTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class OlderRulingTests(unittest.TestCase):
+    def test_a_ruling_recorded_with_a_criterion_still_matches_by_task_and_file(self):
+        from factory_dashboard.finding_rulings import ruling_for
+        # Stored before criteria were removed: its fingerprints include the criterion, its 'ac' is kept for the record only.
+        old = dict(id='r_0000000001', task='scene-env-wiring', ac='AC3', paths=[META], watch=[], source='code-reviewer', claim=['pivot'],
+                   verdict='false_positive', reason='The importer sets the pivot at import time', fingerprints=['fp_stale000000'], state='active')
+        self.assertIs(ruling_for(PIVOT_F2, 'scene-env-wiring', [old]), old)
+        self.assertIs(ruling_for(PIVOT_F1, 'scene-env-wiring', [old]), old)
+        self.assertIsNone(ruling_for(NEW_DEFECT, 'scene-env-wiring', [old]))
+

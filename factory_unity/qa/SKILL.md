@@ -1,11 +1,11 @@
 ---
 name: unity-qa
-description: Play-test a Factory Unity game with the Unity CLI (never MCP) - run the GDD acceptance checks, a live smoke run and optional exploration, then report review findings with reproducible evidence. Project-agnostic.
+description: Play-test a Factory Unity game with the Unity CLI (never MCP) - check the behaviour the GDD and the request describe, a live smoke run and optional exploration, then report review findings with reproducible evidence. Project-agnostic.
 ---
 
 # Unity QA tester
 
-Spec: `docs/factory-qa-tester.md`. You test; you do not fix. Every failure becomes a review finding (F1|HIGH|AC3|<responsible file>|...) with a seed, an input log and evidence.
+Spec: `docs/factory-qa-tester.md`. You test; you do not fix. Every failure becomes a review finding (F1|HIGH|<responsible file>|...) with a seed, an input log and evidence.
 
 Rules:
 - Drive Unity only with the `unity` CLI. Pass `--project-path P` on **every** call; parse stdout only (`2>err.txt`). `qa` commands return a JSON string: decode twice.
@@ -42,6 +42,6 @@ Timeout on the frame wait = frozen game → bug. Wait ~1.5 s with no input: the 
 `editor.playmode stop`, `editor set_auto_tick -- --enabled false`, `editor.playmode set_run_in_background -- --enabled false`. Run it in a `finally`; a teardown error must not hide the original one.
 
 ## 5. Output
-Write `qa/report.json` (`factory-qa-report/v1`). Each finding names the responsible source file and AC, and the report carries its check id, seed, input log, state before/after, screenshot paths, the JUnit/console excerpt. Done when the report exists and every failure is a finding; tool gaps go to tool_incidents.
+Write `qa/report.json` (`factory-qa-report/v1`). Each finding names the responsible source file, and the report carries its check id, seed, input log, state before/after, screenshot paths, the JUnit/console excerpt. Done when the report exists and every failure is a finding; tool gaps go to tool_incidents.
 
 A timed-out command, an Editor that never reaches ready, or one that quits: report what you ran and what failed; do not loop retries or switch Editors.

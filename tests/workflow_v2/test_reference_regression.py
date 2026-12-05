@@ -45,7 +45,7 @@ class OriginalFailure(ReferenceFlow):
         self.approved_director()
         self.architect([self.visual_task(acceptance={'AC1': 'V1 Grey-box look: every world SpriteRenderer uses the WhiteSquare sprite, no new image files'})])
         reason = self.reasons()
-        self.assertIn('Task acceptance contradicts, defers or replaces', reason)
+        self.assertIn('Task text contradicts, defers or replaces', reason)
         self.assertIn('implicit_deferral', reason)
 
     def test_a_plan_that_never_carries_the_reference_into_a_task_is_sent_back(self):

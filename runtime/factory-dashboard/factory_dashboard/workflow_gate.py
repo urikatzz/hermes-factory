@@ -1,6 +1,7 @@
 """Pure policy for same-manifest review, bounded repairs and human escalation."""
 from dataclasses import dataclass
 
+from .findings import BLOCKING, file_of, is_blocking, severity as parsed_severity
 from .finding_rulings import dismissed_entry, fingerprint, ruling_for
 from .project_decisions import waiver_for
 from .tool_incidents import tool_blockers
@@ -36,34 +37,35 @@ def evaluate_cycle(writer, readers, previous_cycle, max_repairs, repairs_used, c
         if blockers:
             return GateDecision('human_review','Required tools or security checks could not run: '+'; '.join(blockers))
         if reader.kind=='verify':
-            results = data['ac_results']
-            if set(results) != set(writer.metadata['ac_ids']):
-                return GateDecision('human_review','Acceptance coverage differs from the writer')
             unity_waived=False
-            for ac,outcome in results.items():
-                if outcome=='unverified:environment':
-                    if context.get('unity_ci') and data.get('environment_gaps',{}).get(ac)=='unity_editor':
-                        waived.append(ac+': pending repo CI (Unity)');unity_waived=True
-                    else:
-                        return GateDecision('human_review','Acceptance needs unavailable environment: '+ac)
-                elif outcome!='pass':
-                    blocking.append(ac+': '+outcome)
+            if data.get('environment_blocked'):
+                gaps=data.get('environment_gaps') or {}
+                if context.get('unity_ci') and gaps and all(v=='unity_editor' for v in gaps.values()):
+                    waived.extend(k+': pending repo CI (Unity)' for k in gaps);unity_waived=True
+                else:
+                    return GateDecision('human_review','Verification needs an unavailable environment: '+(', '.join(f'{k} ({v})' for k,v in gaps.items()) or 'not stated'))
+            verifier_items=len(blocking)
+            blocking.extend('harness: '+gap for gap in data.get('harness_gaps') or [])
             failed_checks=data.get('failed_checks',[])
             if failed_checks or data.get('checks_failed',0):
                 blocking.append('Verifier checks failed')
             if any(check['preexisting'] or check.get('fix_available') is False for check in failed_checks):
                 return GateDecision('human_review','A required failed check is preexisting or has no available fix',tuple(blocking),tuple(waived))
-            unity_only=unity_waived and all(value in ('pass','unverified:environment') for value in results.values()) and not failed_checks and not data.get('checks_failed',0)
-            if data['release_audit']=='FAIL' or (data['verdict']=='FAIL' and not unity_only):
-                blocking.append('Verifier or release audit failed')
+            if data['release_audit']=='FAIL' or data['verdict']=='FAIL':
+                findings_block=any(is_blocking(f) for f in data.get('findings',[]))
+                if not findings_block and len(blocking)==verifier_items and not unity_waived:
+                    # A failed verification with no stated reason still fails; the verifier's report says why.
+                    blocking.append('Verifier or release audit failed')
+        # BLOCKER and HIGH always block. A reader that asks for changes (CHANGES_REQUIRED) also means its MEDIUM findings; waivers and rulings still apply.
+        changes=data.get('verdict')=='CHANGES_REQUIRED'
         for finding in data.get('findings',[]):
             finding=data['source_profile']+':'+finding
-            _,severity,ac,_,_ = finding.split('|',4)
-            path=finding.split('|',4)[3].split(':',1)[0].strip().lower()
+            severity=parsed_severity(finding)
+            path=(file_of(finding) or '').lower()
             if (context.get('visual_final_only') and severity=='MEDIUM' and data['source_profile']!='art-reviewer' and path.endswith(VISUAL_ASSET_SUFFIXES)):
                 # How an image asset looks is judged once, by the final art review of the complete game, never by another reviewer and never per asset.
                 waived.append(finding+': non-blocking, visual quality of an asset is judged only by the final art review')
-            elif severity in ('BLOCKER','HIGH') or (severity=='MEDIUM' and ac!='-'):
+            elif severity in BLOCKING or (changes and severity=='MEDIUM'):
                 ruling=ruling_for(finding,context.get('task_id'),context.get('rulings'))
                 waiver=None if ruling else waiver_for(finding,context.get('waivers'))
                 if ruling:
@@ -79,8 +81,9 @@ def evaluate_cycle(writer, readers, previous_cycle, max_repairs, repairs_used, c
                 waived.append(finding+': non-blocking finding retained')
         if data.get('findings_truncated',0)>0:
             blocking.append('Review remaining findings in retained report')
-        if data.get('verdict')=='CHANGES_REQUIRED' and not data.get('findings'):
-            return GateDecision('human_review','Reviewer requested changes without findings')
+        if changes and not any(parsed_severity(f) in ('BLOCKER','HIGH','MEDIUM') for f in data.get('findings',[])):
+            # Changes requested with no finding to act on: the retained report is the reason. A repair reads it; no human is needed for a format slip.
+            blocking.append(data['source_profile']+': changes requested; the reasons are in its retained report')
         if (data.get('preexisting') or data.get('fix_available') is False) and len(blocking)>reader_start:
             return GateDecision('human_review','Blocking evidence is preexisting or has no available fix',tuple(blocking))
     if not any(reader.kind=='verify' for reader in readers):

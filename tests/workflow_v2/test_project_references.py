@@ -270,15 +270,15 @@ class ReferenceModuleTests(unittest.TestCase):
     def task(self, ident, acceptance, visual=None, owner='developer'):
         return dict(id=ident, title=ident, owner=owner, dependencies=[], acceptance=acceptance, needs=NEEDS, **({'visual': visual} if visual is not None else {}))
 
-    def test_every_approved_requirement_must_be_traced_into_a_task_acceptance(self):
+    def test_every_approved_requirement_must_be_carried_by_a_task(self):
         both = self.task('look', {'AC1': 'V1 hazard stripes and V2 segments are visible in the render'}, ['V1', 'V2'])
         self.assertEqual(refs.validate_traceability(self.records, [both]), ['V1', 'V2'])
-        with self.assertRaisesRegex(ConfigurationError, 'not traced.*V2'):
+        with self.assertRaisesRegex(ConfigurationError, 'not carried.*V2'):
             refs.validate_traceability(self.records, [self.task('look', {'AC1': 'V1 stripes'}, ['V1'])])
         with self.assertRaisesRegex(ConfigurationError, 'unknown visual'):
             refs.validate_traceability(self.records, [self.task('look', {'AC1': 'V1 V2 V7'}, ['V1', 'V2', 'V7'])])
-        with self.assertRaisesRegex(ConfigurationError, 'no acceptance criterion states it'):
-            refs.validate_traceability(self.records, [self.task('look', {'AC1': 'Looks nice'}, ['V1', 'V2'])])
+        # The "visual" list carries a requirement; the task's wording does not have to repeat the ids.
+        self.assertEqual(refs.validate_traceability(self.records, [self.task('look', {'AC1': 'Looks nice'}, ['V1', 'V2'])]), ['V1', 'V2'])
 
     def test_a_contradicting_bible_must_be_amended_by_an_artist_task_that_names_it(self):
         bible = refs.find_contradictions(self.records, {'art/style/STYLE.md': 'S9: no hazard stripes'})
@@ -566,12 +566,12 @@ class ReferenceWorkflowTests(ReferenceFlow):
         self.finish(self.only('art-director'), 'V1 and V2 only; the combo readout waits for milestone 3.')
         self.assertEqual(self.state.read_root(self.conn, self.root)['phase'], 'blocked')  # awaiting the ordinary human approval
 
-    def test_an_architect_plan_that_does_not_trace_the_requirements_is_sent_back_off_the_replan_budget(self):
+    def test_an_architect_plan_that_does_not_carry_the_requirements_is_sent_back_off_the_replan_budget(self):
         self.approved_director()
-        self.architect([self.visual_task(acceptance={'AC1': 'The room looks right'})])
+        self.architect([self.visual_task(visual=[], description='The room looks right')])
         stage, context = self.rejection('architect')
         self.assertEqual(stage['evidence_retry'], 1)
-        self.assertIn('no acceptance criterion states it', context['previous_handoff_rejected']['reason'])
+        self.assertIn('"visual" list', context['previous_handoff_rejected']['reason'])
         self.assertEqual(self.document().get('replans', 0), 0)
 
     def test_an_architect_that_leaves_a_requirement_with_no_carrying_task_is_sent_back_with_the_task_rule(self):
@@ -584,7 +584,7 @@ class ReferenceWorkflowTests(ReferenceFlow):
         self.approved_director()
         self.architect([self.visual_task(acceptance={'AC1': 'V1 V2 shown; the slanted segments stay out of scope until milestone 6'})])
         _, context = self.rejection('architect')
-        self.assertIn('Task acceptance contradicts, defers or replaces', context['previous_handoff_rejected']['reason'])
+        self.assertIn('Task text contradicts, defers or replaces', context['previous_handoff_rejected']['reason'])
 
     def test_a_plan_that_reduces_the_look_to_generic_grey_box_is_sent_back(self):
         self.approved_director()

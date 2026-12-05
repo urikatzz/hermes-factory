@@ -33,46 +33,52 @@ class ProjectPolicyTests(unittest.TestCase):
             dict(id='code', title='Integrate sprites', owner='developer', dependencies=['assets'],
                  acceptance={'AC2': 'Sprite renders in game'}, needs=scope),
         ])
-        self.assertEqual(len(validate_plan(plan, scope, ['AC1', 'AC2'])), 2)
+        self.assertEqual(len(validate_plan(plan, scope)), 2)
         bad = copy.deepcopy(plan)
         bad['tasks'][0]['dependencies'] = ['code']
         with self.assertRaisesRegex(ConfigurationError, 'cycle'):
-            validate_plan(bad, scope, ['AC1', 'AC2'])
+            validate_plan(bad, scope)
         bad = copy.deepcopy(plan)
         bad['tasks'][1]['dependencies'] = []
         with self.assertRaisesRegex(ConfigurationError, 'depend'):
-            validate_plan(bad, scope, ['AC1', 'AC2'])
+            validate_plan(bad, scope)
 
-    def test_long_criteria_pass_and_malformed_keys_are_rejected(self):
+    def test_a_task_needs_no_criteria_and_extra_detail_becomes_its_description(self):
         from factory_dashboard.project_policy import validate_plan
         scope = dict(art=False, audio=False, ui=False, ux=False)
-        plan = dict(tasks=[dict(id='code', title='Wire', owner='developer', dependencies=[], acceptance={'AC1': 'x' * 1237}, needs=scope)])
-        validate_plan(plan, scope, ['AC1'])
-        plan['tasks'][0]['acceptance'] = {'one': 'text'}
-        with self.assertRaisesRegex(ConfigurationError, 'numbered acceptance criteria'):
-            validate_plan(plan, scope, ['AC1'])
+        bare = validate_plan(dict(tasks=[dict(id='code', title='Wire the score', owner='developer', needs=scope)]), scope)
+        self.assertEqual(bare[0]['dependencies'], [])
+        self.assertNotIn('description', bare[0])
+        # An older plan's numbered map, or any other extra field, is kept as prose for the worker; nothing is required of its shape.
+        old = validate_plan(dict(tasks=[dict(id='code', title='Wire', owner='developer', dependencies=[], needs=scope,
+                                             acceptance={'AC1': 'Score shows', 'AC7a': 'Bricks look studded'}, notes=['keep it fast'])]), scope)[0]
+        self.assertNotIn('acceptance', old)
+        self.assertEqual(old['description'], 'Score shows; Bricks look studded notes: keep it fast')
+        self.assertNotIn('AC1', old['description'])
 
-    def test_an_uncovered_project_ac_is_not_a_validation_error(self):
+    def test_a_task_still_needs_its_identity_owner_and_scope(self):
         from factory_dashboard.project_policy import validate_plan
         scope = dict(art=False, audio=False, ui=False, ux=False)
-        plan = dict(tasks=[dict(id='code', title='Wire', owner='developer', dependencies=[], acceptance={'AC1': 'ok'}, needs=scope)])
-        self.assertEqual(len(validate_plan(plan, scope, ['AC1', 'AC2', 'AC3'])), 1)  # final integration covers the rest
+        with self.assertRaisesRegex(ConfigurationError, 'missing title'):
+            validate_plan(dict(tasks=[dict(id='code', owner='developer', needs=scope)]), scope)
+        with self.assertRaisesRegex(ConfigurationError, 'owner'):
+            validate_plan(dict(tasks=[dict(id='code', title='x', owner='painter', needs=scope)]), scope)
 
     def test_plan_ignores_extra_top_level_keys_but_requires_tasks(self):
         from factory_dashboard.project_policy import validate_plan
         scope = dict(art=False, audio=False, ui=False, ux=False)
         task = dict(id='code', title='Wire scene', owner='developer', dependencies=[],
                     acceptance={'AC1': 'Room plays'}, needs=scope)
-        self.assertEqual(len(validate_plan(dict(plan='x', root='y', tasks=[task]), scope, ['AC1'])), 1)
+        self.assertEqual(len(validate_plan(dict(plan='x', root='y', tasks=[task]), scope)), 1)
         with self.assertRaises(ConfigurationError):
-            validate_plan(dict(plan='x'), scope, ['AC1'])
+            validate_plan(dict(plan='x'), scope)
 
     def test_overlong_task_title_is_trimmed_not_rejected(self):
         from factory_dashboard.project_policy import validate_plan
         scope = dict(art=False, audio=False, ui=False, ux=False)
         task = dict(id='code', title='x' * 300, owner='developer', dependencies=[],
                     acceptance={'AC1': 'Room plays'}, needs=scope)
-        plan = validate_plan(dict(tasks=[task]), scope, ['AC1'])
+        plan = validate_plan(dict(tasks=[task]), scope)
         self.assertLessEqual(len(plan[0]['title']), 200)
 
     def test_integration_only_art_plan_needs_no_artist_task(self):
@@ -80,7 +86,7 @@ class ProjectPolicyTests(unittest.TestCase):
         scope = dict(art=True, audio=False, ui=True, ux=False)
         task = dict(id='integrate', title='Tint existing sprites', owner='developer', dependencies=[],
                     acceptance={'AC1': 'Colours match'}, needs=scope)
-        self.assertEqual(len(validate_plan(dict(tasks=[task]), scope, ['AC1'])), 1)
+        self.assertEqual(len(validate_plan(dict(tasks=[task]), scope)), 1)
 
     def test_each_task_selects_code_security_and_relevant_specialist_reviews(self):
         from factory_dashboard.project_policy import review_profiles
@@ -110,22 +116,25 @@ class ProjectPolicyTests(unittest.TestCase):
         self.assertEqual(rereview_profiles(panel, ['AC1: fail'], ['artist', 'fixer']),
                          ['code-reviewer', 'security-reviewer', 'art-reviewer'])
 
-    def test_integration_failures_route_to_owners_of_the_failing_criteria(self):
+    def test_integration_failures_route_to_the_producer_of_the_file_they_name(self):
         from factory_dashboard.project_policy import repair_profiles
-        owners = {'AC1': ['artist'], 'AC2': ['developer'], 'AC3': ['sound-designer']}
-        self.assertEqual(repair_profiles(['AC1: fail'], 'developer', (), owners), ['artist'])
-        self.assertEqual(repair_profiles(['AC2: fail'], 'developer', (), owners), ['fixer'])
-        self.assertEqual(repair_profiles(['AC1: fail', 'AC3: fail'], 'developer', (), owners), ['artist', 'sound-designer', 'fixer'])
-        self.assertEqual(repair_profiles(['Verifier checks failed'], 'developer', (), owners), ['fixer'])
-        self.assertEqual(repair_profiles(['AC1: fail'], 'developer', ['code'], owners), ['fixer'])
+        producers = {'artist', 'sound-designer'}
+        self.assertEqual(repair_profiles(['verifier:F1|HIGH|Assets/Art/brick.png|cropped at the edge'], 'developer', (), producers), ['artist'])
+        self.assertEqual(repair_profiles(['verifier:F1|HIGH|Assets/Scripts/Snake.cs|dies on start'], 'developer', (), producers), ['fixer'])
+        self.assertEqual(repair_profiles(['verifier:F1|HIGH|Assets/Art/brick.png|cropped', 'verifier:F2|HIGH|Assets/Audio/eat.wav|clips'], 'developer', (), producers),
+                         ['artist', 'sound-designer', 'fixer'])
+        self.assertEqual(repair_profiles(['Verifier checks failed'], 'developer', (), producers), ['fixer'])
+        # A producer the project does not have cannot be summoned: the code fixer takes it.
+        self.assertEqual(repair_profiles(['verifier:F1|HIGH|Assets/Audio/eat.wav|clips'], 'developer', (), {'artist'}), ['fixer'])
+        self.assertEqual(repair_profiles(['verifier:F1|HIGH|Assets/Art/brick.png|cropped'], 'developer', ['code'], producers), ['fixer'])
 
     def test_plan_accepts_optional_risk_and_scope_only_widens(self):
         from factory_dashboard.project_policy import scope_additions, validate_plan
         scope = dict(art=False, audio=False, ui=False, ux=False)
         task = dict(id='code', title='Build', owner='developer', dependencies=[], acceptance={'AC1': 'Works'}, needs=scope)
-        self.assertEqual(validate_plan(dict(tasks=[{**task, 'risk': 'high'}]), scope, ['AC1'])[0]['risk'], 'high')
+        self.assertEqual(validate_plan(dict(tasks=[{**task, 'risk': 'high'}]), scope)[0]['risk'], 'high')
         with self.assertRaisesRegex(ConfigurationError, 'risk'):
-            validate_plan(dict(tasks=[{**task, 'risk': 'extreme'}]), scope, ['AC1'])
+            validate_plan(dict(tasks=[{**task, 'risk': 'extreme'}]), scope)
         self.assertEqual(scope_additions(['art'], scope), ['art'])
         self.assertEqual(scope_additions(None, scope), [])
         for bad in (['art', 'art'], ['video'], 'art'):
@@ -137,15 +146,3 @@ class ProjectPolicyTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
-
-
-class UncoveredAcTests(unittest.TestCase):
-    def test_uncovered_acs_and_their_plan_text(self):
-        from factory_dashboard.project_policy import describe_acs, uncovered_acs
-        tasks = [dict(acceptance={'AC1': 'x'}), dict(acceptance={'AC3': 'y'})]
-        self.assertEqual(uncovered_acs(tasks, ['AC1', 'AC2', 'AC3', 'AC4']), ['AC2', 'AC4'])
-        text = '## Criteria\nAC2: Pickup drops\n| AC4 | Score is shown |\n'
-        found = describe_acs(text, ['AC2', 'AC4', 'AC9'])
-        self.assertEqual(found['AC2'], 'Pickup drops')
-        self.assertIn('Score is shown', found['AC4'])
-        self.assertNotIn('AC9', describe_acs(text, ['AC9']))

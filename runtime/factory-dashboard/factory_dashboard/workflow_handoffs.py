@@ -4,6 +4,7 @@ import json
 import re
 from pathlib import PurePath
 
+from .findings import SEVERITIES, normalize as normalize_findings
 from .model_policy import ConfigurationError
 from .project_decisions import validate_spec_conflicts
 from .tool_incidents import validate_tool_incidents
@@ -19,6 +20,26 @@ class StageResult:
 
 
 VERDICTS = {'prepare': ('DONE','BLOCKED'), 'implement': ('DONE','BLOCKED'), 'repair': ('DONE','BLOCKED'), 'review': ('NO_BLOCKING_FINDINGS','CHANGES_REQUIRED'), 'verify': ('PASS','FAIL')}
+
+
+def legacy_results(metadata):
+    """A verifier handoff written before acceptance criteria were removed reports ac_results {"AC1": "pass"|"fail"|"unverified:<cause>"}.
+    Its content is kept as what it means now: a failure is a finding, a missing test hook is a harness gap, a missing environment blocks."""
+    results = metadata.pop('ac_results', None)
+    if not isinstance(results, dict):
+        return
+    findings = list(metadata.get('findings') or [])
+    gaps = dict(metadata.get('environment_gaps') or {}) if isinstance(metadata.get('environment_gaps'), dict) else {}
+    harness = list(metadata.get('harness_gaps') or [])
+    for key, outcome in results.items():
+        if outcome in ('fail', 'unverified:code'):
+            findings.append(f'F{len(findings) + 1}|HIGH|-|{key} {outcome}')
+        elif outcome == 'unverified:harness':
+            harness.append(f'{key}: no test or probe hook')
+        elif outcome == 'unverified:environment':
+            gaps.setdefault(key, 'environment')
+            metadata['environment_blocked'] = True
+    metadata.update(findings=normalize_findings(findings, changes_required=True), environment_gaps=gaps, harness_gaps=harness, legacy_results=results)
 
 
 def normalize_handoff(task, run, expected_stage):
@@ -45,44 +66,40 @@ def normalize_handoff(task, run, expected_stage):
     verdict = metadata.get('verdict')
     if verdict not in VERDICTS[kind]:
         return invalid('Unsupported stage verdict')
-    summary = run.get('summary') or ''
-    header = f"VERDICT={verdict} STAGE={metadata.get('stage')} CYCLE={metadata['cycle']} MANIFEST={metadata.get('manifest_sha12')}"
-    first = summary.split('\n',1)[0]
-    # The header must lead the summary exactly; a worker may append a short note after it on the same line.
-    if first != header and not (first.startswith(header) and not first[len(header)].isalnum()):
-        return invalid('Summary contradicts handoff metadata')
+    # The metadata is the record. The summary is prose for humans; its first line is not compared with anything.
     if verdict == 'BLOCKED':
         return StageResult(True, '', kind, run['id'], metadata)
     if kind != 'prepare' and not re.fullmatch('[a-f0-9]{12}', str(metadata.get('manifest_sha12',''))):
-        return invalid('Missing code manifest digest')
-    if kind in ('prepare','implement','repair'):
-        ids = metadata.get('ac_ids')
-        if not isinstance(ids,list) or not ids or any(not isinstance(v,str) or not re.fullmatch(r'AC(?:[0-9]+|-GATE)',v) for v in ids) or len(set(ids)) != len(ids):
-            return invalid('Missing acceptance criteria')
-    if kind in ('prepare','review','verify'):
-        artifacts = metadata.get('artifacts')
-        if not isinstance(artifacts,list) or not artifacts or any(not isinstance(p,str) or not p.startswith('/') for p in artifacts):
-            return invalid('Missing retained report artifacts')
-        retained = expected_stage.get('retained_artifacts')
-        if retained is not None and any(path not in retained for path in artifacts):
-            return invalid('Artifact is not a retained completion attachment')
-    if kind in ('implement','repair') and isinstance(metadata.get('findings'),list):
-        # A writer's findings are not what the gate decides on (reviewers' are), so a finished stage is never rejected over their format: well-formed ones stay,
-        # anything else (an art lint's own lines, free text) is kept as writer_notes.
-        def well_formed(f):
-            parts = f.split('|',4) if isinstance(f,str) else []
-            return len(parts)==5 and parts[1] in ('BLOCKER','HIGH','MEDIUM','LOW','NIT')
-        good = [f for f in metadata['findings'] if well_formed(f)]
-        notes = [str(f)[:300] for f in metadata['findings'] if not well_formed(f)]
-        if notes or len(good)>15:
-            metadata = dict(metadata, findings=good[:15], writer_notes=(notes + [str(f)[:300] for f in good[15:]])[:30])
-    findings = metadata.get('findings',[])
-    if not isinstance(findings,list) or len(findings)>15:
-        return invalid('Invalid findings list')
-    for finding in findings:
-        parts = finding.split('|',4) if isinstance(finding,str) else []
-        if len(parts)!=5 or parts[1] not in ('BLOCKER','HIGH','MEDIUM','LOW','NIT'):
-            return invalid('Invalid finding schema')
+        return invalid('Missing code manifest digest: writers rebuild the manifest with fw.py manifest and report its sha12; readers report the manifest they reviewed')
+    # Retired fields from before acceptance criteria were removed are accepted and ignored.
+    for retired in ('ac_ids','ac_ids_reported','style_acs'):
+        metadata.pop(retired, None)
+    artifacts = metadata.get('artifacts')
+    if artifacts is None and kind != 'prepare':
+        artifacts = metadata['artifacts'] = []
+    if not isinstance(artifacts,list) or any(not isinstance(p,str) or not p.startswith('/') for p in artifacts):
+        return invalid('artifacts must be a list of absolute paths of files attached with kanban_complete')
+    if kind == 'prepare' and not artifacts:
+        return invalid('A planning stage must attach the plan it wrote (kanban_complete artifacts)')
+    retained = expected_stage.get('retained_artifacts')
+    if retained is not None and any(path not in retained for path in artifacts):
+        return invalid('Artifact is not a retained completion attachment: list only files you attached in this run')
+    raw = metadata.get('findings') or []
+    if not isinstance(raw,list):
+        raw = [raw]
+    if kind in ('implement','repair'):
+        # A writer's own findings are notes, not what the gate decides on (readers' findings are).
+        metadata['findings'] = normalize_findings(raw)[:15]
+        if len(raw) > 15:
+            metadata['writer_notes'] = [str(f)[:300] for f in raw[15:]][:30]
+    else:
+        findings = normalize_findings(raw, changes_required=verdict in ('CHANGES_REQUIRED','FAIL'))
+        # More than 15 is not a malformed handoff: the extra ones count as truncated (they stay in the retained report).
+        if len(findings) > 15:
+            extra = len(findings) - 15
+            findings = sorted(findings, key=lambda f: SEVERITIES.index(f.split('|',2)[1]))[:15]
+            metadata['findings_truncated'] = int(metadata.get('findings_truncated') or 0) + extra
+        metadata['findings'] = findings
     classes = metadata.get('finding_classes')
     if classes is not None and (not isinstance(classes, dict) or any(not isinstance(k, str) or v not in ('correction', 'architectural') for k, v in classes.items())):
         return invalid('Invalid finding classes')
@@ -105,8 +122,9 @@ def normalize_handoff(task, run, expected_stage):
     if type(failed_count) is not int or failed_count<0:
         return invalid('Invalid failed check count')
     metadata['checks_failed']=failed_count
-    known_acs = set(metadata['ac_results']) if kind == 'verify' and isinstance(metadata.get('ac_results'), dict) else None
-    incident_problem = validate_tool_incidents(metadata, known_acs)
+    if kind == 'verify':
+        legacy_results(metadata)
+    incident_problem = validate_tool_incidents(metadata)
     if incident_problem:
         return invalid(incident_problem)
     try:
@@ -119,19 +137,20 @@ def normalize_handoff(task, run, expected_stage):
         archives = [path for path in metadata['artifacts'] if re.fullmatch(archive_pattern,PurePath(path).name)]
         attached = metadata.get('snapshot_attached',True)
         if type(attached) is not bool or (attached and len(archives)!=1) or (not attached and archives):
-            return invalid('Missing or ambiguous retained manifest snapshot')
+            return invalid('Missing or ambiguous retained manifest snapshot: attach exactly one src-<manifest sha12>.tgz from fw.py snapshot, or set snapshot_attached false')
         metadata['snapshot'] = archives[0] if attached else None
         metadata['snapshot_attached'] = attached
-        commands = metadata.get('publish_commands')
-        if not isinstance(commands,list) or not commands or any(not isinstance(command,str) or not command.strip() for command in commands):
-            return invalid('Missing manual publishing commands')
-        gaps = metadata.get('environment_gaps',{})
-        if not isinstance(gaps,dict) or any(not isinstance(key,str) or not isinstance(value,str) for key,value in gaps.items()):
-            return invalid('Invalid environment evidence')
-        results = metadata.get('ac_results')
-        allowed = ('pass','fail','unverified:code','unverified:harness','unverified:environment')
-        if not isinstance(results,dict) or not results or any(v not in allowed for v in results.values()):
-            return invalid('Missing or unsupported acceptance results')
+        commands = metadata.get('publish_commands') or []
+        metadata['publish_commands'] = [c for c in (commands if isinstance(commands,list) else [commands]) if isinstance(c,str) and c.strip()]
+        gaps = metadata.get('environment_gaps') or {}
+        if isinstance(gaps,list):
+            gaps = {str(g): 'environment' for g in gaps}
+        if not isinstance(gaps,dict):
+            return invalid('environment_gaps must map what could not be checked to the missing environment')
+        metadata['environment_gaps'] = {str(k): str(v) for k,v in gaps.items()}
+        harness = metadata.get('harness_gaps') or []
+        metadata['harness_gaps'] = [str(h) for h in (harness if isinstance(harness,list) else [harness]) if str(h).strip()]
+        metadata['environment_blocked'] = bool(metadata.get('environment_blocked'))
         if metadata.get('release_audit') not in ('PASS','FAIL'):
-            return invalid('Missing release audit result')
+            metadata['release_audit'] = 'PASS' if verdict == 'PASS' else 'FAIL'
     return StageResult(True, '', kind, run['id'], metadata)

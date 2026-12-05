@@ -20,7 +20,7 @@ def main():
     parser.add_argument('--retry-stage',action='store_true',help='re-run only the stage the project stopped on (also resumes a human_review stop); earlier results stay as history, bounded per stage')
     parser.add_argument('--park',action='store_true',help='park the stopped task (budgets and evidence kept exactly as they are) and continue with the tasks that do not depend on it')
     parser.add_argument('--task',help='the parked task to resume (default: the first parked task in plan order)')
-    parser.add_argument('--decision-file',type=Path,help='JSON human decision: {"waivers":[{"ac","path","source"?,"reason"}],"constraints":[{"preserve":[paths],"reason"}]}')
+    parser.add_argument('--decision-file',type=Path,help='JSON human decision: {"waivers":[{"path","source"?,"claim"?,"reason"}],"constraints":[{"preserve":[paths],"reason"}]}')
     args=parser.parse_args()
     sys.path.insert(0,str(args.hermes_source.resolve()))
     from hermes_cli import plugins,kanban_db,kanban_db_connect

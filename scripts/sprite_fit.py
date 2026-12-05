@@ -30,7 +30,7 @@ def main():
     parser.add_argument('--palette', help='GIMP .gpl palette from art/style (quantize to it)')
     parser.add_argument('--keep-background', action='store_true', help='do not turn the flat background into alpha')
     parser.add_argument('--coverage', choices=('auto',) + COVERAGES, default='cutout', help='opaque: keep every pixel; cutout: flat background to alpha; auto: choose from --hint')
-    parser.add_argument('--hint', default='', help='the asset name or its acceptance criterion text, used by --coverage auto')
+    parser.add_argument('--hint', default='', help='the asset name and what it is for, used by --coverage auto')
     parser.add_argument('--margin', type=int, default=None, help='transparent pixels kept on every side of a cutout (default 2) so the sprite never reads as cropped at the canvas edge; 0 fills the canvas')
     parser.add_argument('--drop-fragments-below', type=int, default=0, metavar='PX', help='cutout: clear detached visible groups smaller than PX pixels (never the largest); the JSON always reports the fragments it sees')
     parser.add_argument('--allow-mostly-transparent', action='store_true', help='accept a cut-out that erases almost the whole image (a small sprite on a large flat background)')

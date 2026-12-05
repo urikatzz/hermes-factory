@@ -63,8 +63,10 @@ class WorkflowController:
             project = str(self._projects / task.id) if mode=='new' else ''
         if project and not Path(project).is_absolute():
             project = ''
-        return dict(root_id=task.id,project_dir=project,project_mode=mode,request=request or task.body or task.title,
-                    acceptance=fields.get('USER_ACCEPTANCE',''),unity_ci=fields.get('UNITY_CI')=='yes',qa_tester=fields.get('QA_TESTER')=='yes',root_header=header)
+        legacy=fields.get('USER_ACCEPTANCE','').strip()   # roots queued before acceptance criteria were removed: the text is part of the request
+        request=(request or task.body or task.title)+('\n\n'+legacy if legacy and legacy.lower()!='none' else '')
+        header='\n'.join(l for l in header.splitlines() if not l.strip().startswith('USER_ACCEPTANCE:'))+('\n' if header.endswith('\n') else '')
+        return dict(root_id=task.id,project_dir=project,project_mode=mode,request=request,unity_ci=fields.get('UNITY_CI')=='yes',qa_tester=fields.get('QA_TESTER')=='yes',root_header=header)
 
     def _rows(self,conn,root,stage_key,cycle=None):
         return [dict(r) for r in conn.execute('SELECT * FROM factory_workflow_stages WHERE root_id=? AND stage_key=? AND cycle=? ORDER BY evidence_retry DESC', (root['root_id'],stage_key,root['cycle'] if cycle is None else cycle))]
@@ -126,8 +128,8 @@ class WorkflowController:
             return
         plan = self._rows(conn,root,definition.prepare.key,0)[0]
         prepared = self._result(conn,plan)
-        if not prepared or not prepared.valid or set(prepared.metadata['ac_ids'])!=set(result.metadata['ac_ids']):
-            self._stop(conn,root,'human_review','Writer acceptance criteria differ from the captured plan');return
+        if not prepared or not prepared.valid:
+            self._stop(conn,root,'human_review','The captured plan is no longer valid evidence');return
         self._accept(conn,current,result)
         conn.execute("UPDATE factory_workflow_roots SET phase='reviewing' WHERE root_id=?",(root['root_id'],))
         root['phase']='reviewing';context['manifest']=result.metadata['manifest_sha12']
@@ -166,7 +168,7 @@ class WorkflowController:
         if decision.decision=='pass':
             conn.execute("UPDATE factory_workflow_roots SET phase='delivered',reason=? WHERE root_id=?",(decision.reason,root['root_id']))
             verifier=next(r.metadata for r in results if r.kind=='verify')
-            delivery=dict(outcome='LOCAL_DELIVERED',manifest_sha12=writer.metadata['manifest_sha12'],project_dir=context['project_dir'],ac_results=verifier['ac_results'],snapshot=verifier.get('snapshot'),snapshot_attached=verifier['snapshot_attached'],publish_commands=verifier.get('publish_commands',[]),waived=decision.waived)
+            delivery=dict(outcome='LOCAL_DELIVERED',manifest_sha12=writer.metadata['manifest_sha12'],project_dir=context['project_dir'],verification=dict(verdict=verifier['verdict'],release_audit=verifier.get('release_audit'),findings=verifier.get('findings',[]),**({'checks':verifier['verification']} if verifier.get('verification') else {})),snapshot=verifier.get('snapshot'),snapshot_attached=verifier['snapshot_attached'],publish_commands=verifier.get('publish_commands',[]),waived=decision.waived)
             conn.execute("UPDATE tasks SET status='done',completed_at=?,result=?,block_kind=NULL WHERE id=?",(int(time.time()),json.dumps(delivery),root['root_id']))
             self._board._append_event(conn,root['root_id'],'completed',delivery)
         elif decision.decision=='repair':

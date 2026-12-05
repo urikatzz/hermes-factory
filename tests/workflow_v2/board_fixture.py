@@ -100,11 +100,13 @@ class Board:
         task = self.get_task(conn, tid)
         kind = stage['kind']
         verdict = {'prepare': 'DONE', 'implement': 'DONE', 'repair': 'DONE', 'verify': 'PASS', 'review': 'NO_BLOCKING_FINDINGS'}[kind]
+        if kind == 'review' and any(f'|{sev}|' in str(f) for f in overrides.get('findings') or [] for sev in ('BLOCKER', 'HIGH', 'MEDIUM')):
+            verdict = 'CHANGES_REQUIRED'   # a reviewer that reports a defect asks for the change
         manifest = 'abcdef123456' if kind != 'prepare' else 'none'
         metadata = dict(contract='factory-worker/v2', workflow_contract='factory-workflow/v1',
                         root=stage['root_id'], stage_key=stage['stage_key'], cycle=stage['cycle']+1,
                         stage=kind.upper(), verdict=verdict, manifest_sha12=manifest,
-                        ac_ids=['AC1'], ac_results={'AC1': 'pass'}, release_audit='PASS',
+                        release_audit='PASS',
                         publish_commands=['git status'], findings=[], checks_failed=0)
         report = self.directory / (stage['stage_key'] + f'-{stage["cycle"]}')
         report.mkdir(exist_ok=True)
@@ -112,7 +114,7 @@ class Board:
         if kind in ('prepare', 'review', 'verify'):
             plan = report / ('RETRO.md' if stage['profile'] == 'factory-retro' else 'PLAN-REVIEW.md' if stage['stage_key'] == 'project-plan-review' or 'plan-correction-review' in stage['stage_key']
                              else 'PLAN.md' if kind == 'prepare' else 'report.md')
-            plan.write_text('AC1: Expected behavior\n')
+            plan.write_text('Expected behavior\n')
             artifacts.append(str(plan))
         if kind == 'prepare' and stage['profile'] == 'art-director' and stage['stage_key'] == 'project-art-director':
             # Every art plan retains a representative mockup (a PNG of at least 640x360 and 20 KB).

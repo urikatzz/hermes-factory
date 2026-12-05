@@ -11,22 +11,28 @@ from factory_dashboard.workflow_handoffs import StageResult
 
 from test_project_controller import CODE, NEEDS
 
-ART = 'art-reviewer:F2|HIGH|AC1|sprite.png|[similarity] 5% match to the reference, below 80%'
-UI = 'ui-ux-reviewer:F1|MEDIUM|AC1|Assets/Scripts/Builder.cs:HealthBar|Health bar sits inside the ceiling band'
+ART = 'art-reviewer:F2|HIGH|sprite.png|[similarity] 5% match to the reference, below 80%'
+UI = 'ui-ux-reviewer:F1|MEDIUM|Assets/Scripts/Builder.cs:HealthBar|Health bar sits inside the ceiling band'
 
 
 def waiver(**overrides):
-    return {**dict(ac='AC1', path='sprite.png', source='art-reviewer', reason='Runtime-tinted primitive, not a finished visual asset'), **overrides}
+    return {**dict(path='sprite.png', source='art-reviewer', reason='Runtime-tinted primitive, not a finished visual asset'), **overrides}
 
 
 class DecisionValidationTests(unittest.TestCase):
     def test_a_scoped_waiver_is_recorded_with_its_audit_fields(self):
         stored = normalize_decisions(dict(waivers=[waiver()]), 'Approved by the project owner', now=1)['waivers'][0]
         self.assertRegex(stored['id'], r'^w_[0-9a-f]{8}$')
-        self.assertEqual((stored['ac'], stored['path'], stored['source'], stored['applied']), ('AC1', 'sprite.png', 'art-reviewer', []))
+        self.assertEqual((stored['path'], stored['source'], stored['claim'], stored['applied']), ('sprite.png', 'art-reviewer', [], []))
+        self.assertNotIn('ac', stored)
+
+    def test_an_older_decision_file_naming_a_criterion_still_loads(self):
+        stored = normalize_decisions(dict(waivers=[waiver(ac='AC1')]), 'n')['waivers'][0]
+        self.assertNotIn('ac', stored)
+        self.assertTrue(waiver_for(ART, [stored]))
 
     def test_no_global_or_unreasoned_waiver_can_be_recorded(self):
-        for bad in (dict(path='*'), dict(path='**/*'), dict(path=''), dict(path='...'), dict(ac='all'), dict(ac=None), dict(reason='ok'),
+        for bad in (dict(path='*'), dict(path='**/*'), dict(path=''), dict(path='...'), dict(claim='similarity'), dict(claim=['x']), dict(reason='ok'),
                     dict(source='Art Reviewer'), dict(extra=1)):
             with self.subTest(bad=bad), self.assertRaises(ConfigurationError):
                 normalize_decisions(dict(waivers=[{**waiver(), **bad}]), 'note')
@@ -40,10 +46,13 @@ class DecisionValidationTests(unittest.TestCase):
             with self.subTest(bad=bad), self.assertRaises(ConfigurationError):
                 normalize_decisions(dict(constraints=[bad]), 'n')
 
-    def test_waiver_matches_only_its_criterion_path_and_reviewer(self):
+    def test_waiver_matches_only_its_path_reviewer_and_claim(self):
         w = normalize_decisions(dict(waivers=[waiver()]), 'n')['waivers']
-        self.assertTrue(waiver_for(ART.replace('AC1', 'AC1'), w))
-        self.assertIsNone(waiver_for(ART.replace('|AC1|', '|AC2|'), w))
+        self.assertTrue(waiver_for(ART, w))
+        self.assertTrue(waiver_for('art-reviewer:F2|HIGH|AC1|sprite.png|old five-field finding', w))   # recorded before criteria were removed
+        claimed = normalize_decisions(dict(waivers=[waiver(claim=['similarity'])]), 'n')['waivers']
+        self.assertTrue(waiver_for(ART, claimed))
+        self.assertIsNone(waiver_for(ART.replace('[similarity]', '[contrast]'), claimed))
         self.assertIsNone(waiver_for(ART.replace('sprite.png', 'hero.png'), w))
         self.assertIsNone(waiver_for(ART.replace('art-reviewer', 'code-reviewer'), w))
         self.assertIsNone(waiver_for(UI, w))
@@ -52,11 +61,11 @@ class DecisionValidationTests(unittest.TestCase):
     def test_plans_may_declare_preserved_paths_and_conflicts_are_detected(self):
         scope = dict(art=False, audio=False, ui=False, ux=False)
         plan = dict(tasks=[{**CODE, 'preserve': ['Assets/Art/GreyBox/WhiteSquare.png']}])
-        validate_plan(plan, scope, ['AC1'])
+        validate_plan(plan, scope)
         with self.assertRaises(ConfigurationError):
-            validate_plan(dict(tasks=[{**CODE, 'preserve': ['*']}]), scope, ['AC1'])
+            validate_plan(dict(tasks=[{**CODE, 'preserve': ['*']}]), scope)
         constraints = constraints_of(dict(tasks=plan['tasks'], constraints=[]))
-        self.assertTrue(preserved_conflict('art-reviewer:F2|HIGH|AC1|Assets/Art/GreyBox/WhiteSquare.png|x', constraints))
+        self.assertTrue(preserved_conflict('art-reviewer:F2|HIGH|Assets/Art/GreyBox/WhiteSquare.png|x', constraints))
         self.assertIsNone(preserved_conflict(UI, constraints))
 
 
@@ -81,9 +90,9 @@ def result(findings, kind='review', **metadata):
 
 
 class GateWaiverTests(unittest.TestCase):
-    writer = StageResult(True, '', 'implement', 1, dict(verdict='DONE', manifest_sha12='abcdef123456', ac_ids=['AC1']))
-    verifier = StageResult(True, '', 'verify', 1, dict(verdict='PASS', manifest_sha12='abcdef123456', source_profile='verifier', ac_ids=['AC1'],
-                                                       ac_results={'AC1': 'pass'}, release_audit='PASS', findings=[], failed_checks=[], checks_failed=0))
+    writer = StageResult(True, '', 'implement', 1, dict(verdict='DONE', manifest_sha12='abcdef123456'))
+    verifier = StageResult(True, '', 'verify', 1, dict(verdict='PASS', manifest_sha12='abcdef123456', source_profile='verifier',
+                                                       release_audit='PASS', findings=[], failed_checks=[], checks_failed=0))
 
     def gate(self, findings, waivers):
         reviewer = result([f.split(':', 1)[1] for f in findings])
@@ -115,8 +124,7 @@ class StructuredConstraintTests(unittest.TestCase):
                    dict(kind='palette', colors=['#1c1c1f', '#F2A020'], reason='Only the approved palette may be used', paths=['Assets/Scripts/*']),
                    dict(kind='layout', rules=['Health bar anchored top-left at 32,32'], reason='Approved HUD layout'),
                    dict(kind='architecture', rules=['Gameplay code never references editor assemblies'], reason='Approved architecture'),
-                   dict(kind='behavior', rules=['Dodge roll has a one second cooldown'], reason='Approved behaviour'),
-                   dict(kind='acceptance', acs=['AC8'], reason='AC8 must stay satisfied after any repair')]
+                   dict(kind='behavior', rules=['Dodge roll has a one second cooldown'], reason='Approved behaviour')]
         for sample in samples:
             with self.subTest(kind=sample['kind']):
                 stored = normalize_constraint(sample)
@@ -137,6 +145,15 @@ class StructuredConstraintTests(unittest.TestCase):
         with self.assertRaises(ConfigurationError):
             validate_plan_constraints('nope')
 
+    def test_an_older_acceptance_constraint_is_a_behavior_rule_or_nothing(self):
+        stored = normalize_constraint(dict(kind='acceptance', acs=['AC8'], rules=['The score never decreases'], reason='Approved scoring rule'))
+        self.assertEqual((stored['kind'], stored['rules']), ('behavior', ['The score never decreases']))
+        self.assertNotIn('acs', stored)
+        old = dict(id='c_12345678', kind='acceptance', acs=['AC8'], rules=['The score never decreases'], reason='r', preserve=[], paths=[], colors=[])
+        self.assertEqual(constraint_view(old)['kind'], 'behavior')
+        self.assertIsNone(constraint_view(dict(old, rules=[])))
+        self.assertEqual(constraints_of(dict(constraints=[dict(old, rules=[])])), [])
+
     def test_legacy_stored_constraints_get_a_kind_and_an_id(self):
         view = constraint_view(dict(preserve=['sprite.png'], reason='old record', source='human'))
         self.assertEqual((view['kind'], view['preserve']), ('immutable', ['sprite.png']))
@@ -148,15 +165,13 @@ class StructuredConstraintTests(unittest.TestCase):
         self.assertEqual(sorted(c['kind'] for c in constraints_of(project)), ['immutable', 'immutable', 'palette'])
 
     def test_only_non_mechanical_constraints_in_scope_are_relevant_to_a_finding(self):
-        finding = 'ui-ux-reviewer:F1|MEDIUM|AC8|Assets/Scripts/Hud.cs:Bar|Low contrast'
+        finding = 'ui-ux-reviewer:F1|MEDIUM|Assets/Scripts/Hud.cs:Bar|Low contrast'
         unscoped = normalize_constraint(dict(kind='palette', colors=['#1C1C1F'], reason='Approved palette for the project'))
         scoped = normalize_constraint(dict(kind='layout', rules=['Bar stays top-left'], reason='Approved layout', paths=['Assets/Scripts/Hud.cs']))
         elsewhere = normalize_constraint(dict(kind='layout', rules=['Menu stays centred'], reason='Approved menu layout', paths=['Assets/Menu/*']))
-        acceptance = normalize_constraint(dict(kind='acceptance', acs=['AC8'], reason='AC8 must stay satisfied'))
-        other_ac = normalize_constraint(dict(kind='acceptance', acs=['AC2'], reason='AC2 must stay satisfied'))
         immutable = normalize_constraint(dict(kind='immutable', preserve=['x.png'], reason='Approved file stays as is'))
-        found = {c['id'] for c in relevant_constraints(finding, [unscoped, scoped, elsewhere, acceptance, other_ac, immutable])}
-        self.assertEqual(found, {unscoped['id'], scoped['id'], acceptance['id']})
+        found = {c['id'] for c in relevant_constraints(finding, [unscoped, scoped, elsewhere, immutable])}
+        self.assertEqual(found, {unscoped['id'], scoped['id']})
 
     def test_spec_conflict_reports_are_validated(self):
         ok = dict(spec_conflicts=[dict(constraint='c_0123abcd', reason='The fix needs an off-palette colour', finding='F1')])
@@ -193,11 +208,12 @@ class StructuredConstraintTests(unittest.TestCase):
 
 
 class PlanCorrectionPolicyTests(unittest.TestCase):
-    TASK = dict(id='code', title='Build code', owner='developer', dependencies=[], acceptance={'AC1': 'Works'}, needs=dict(art=False, audio=False, ui=False, ux=False))
+    TASK = dict(id='code', title='Build code', owner='developer', dependencies=[], description='Works', needs=dict(art=False, audio=False, ui=False, ux=False))
 
     def test_only_preserve_and_nothing_architectural_may_differ(self):
         self.assertEqual(plan_architecture_diff([self.TASK], [dict(self.TASK, preserve=['a.png'])]), [])
-        for change in (dict(acceptance={'AC1': 'Weaker'}), dict(owner='artist'), dict(dependencies=['x']), dict(title='Renamed'),
+        self.assertEqual(plan_architecture_diff([self.TASK], [dict(self.TASK, description='Clearer wording')]), [])   # wording is a correction
+        for change in (dict(owner='artist'), dict(dependencies=['x']), dict(title='Renamed'),
                        dict(needs=dict(art=True, audio=False, ui=False, ux=False)), dict(risk='high')):
             with self.subTest(change=change):
                 self.assertEqual(plan_architecture_diff([self.TASK], [dict(self.TASK, **change)]), ['code'])

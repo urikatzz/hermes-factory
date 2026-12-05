@@ -2,6 +2,7 @@
 import json
 from pathlib import Path
 from .model_policy import ConfigurationError
+from .workflow_templates import current_text
 
 
 def build_stage_card(definition, stage_key, cycle, context, inputs, *, stage_spec=None):
@@ -21,18 +22,18 @@ def build_stage_card(definition, stage_key, cycle, context, inputs, *, stage_spe
           f'BASELINE {context.get("baseline","none")}   BASELINE_TGZ {context.get("baseline_tgz","none")}',
           'INPUTS '+json.dumps(inputs),
           f'WORKFLOW {definition.template_id} REVISION {definition.revision} STAGE_KEY {stage.key} KIND {stage.kind}',
-          'SCOPE '+json.dumps(context.get('scope',[])), 'INSTRUCTIONS '+stage.instructions,
+          'SCOPE '+json.dumps(context.get('scope',[])), 'INSTRUCTIONS '+current_text(stage.instructions),
           'DECISIONS '+json.dumps(context.get('blocking',[])), 'PROJECT CONSTRAINTS '+context.get('root_header','')]
     if stage.kind=='prepare':
-        body.extend(['Create PLAN.md with numbered AC1..ACn and a Manifest include list. Attach PLAN.md; do not modify PROJECT_DIR. Include .factory/PLAN.md and .factory/include.txt in the manifest contract; PLAN.md is the retained attachment and .factory/PLAN.md is its implementation destination.',
-                     'REQUEST '+context.get('request',''),'USER_ACCEPTANCE '+context.get('acceptance','')])
+        body.extend(['Create PLAN.md with your plan and a Manifest include list. Attach PLAN.md; do not modify PROJECT_DIR. Include .factory/PLAN.md and .factory/include.txt in the manifest contract; PLAN.md is the retained attachment and .factory/PLAN.md is its implementation destination.',
+                     'REQUEST '+context.get('request','')])
     elif stage.kind in ('implement','repair'):
-        body.append('Read the attached PLAN.md and implement its acceptance criteria. Materialize the plan and .factory/include.txt in PROJECT_DIR, run required gates, and rebuild the manifest.')
+        body.append('Read the attached PLAN.md and deliver what it plans. Materialize the plan and .factory/include.txt in PROJECT_DIR, run required gates, and rebuild the manifest.')
     else:
         body.append('Read the supplied plan and review the exact manifest in a scratch snapshot. Retain report.md and evidence artifacts before completing.')
     if stage.kind=='verify':
-        body.append('Run the gate, all acceptance checks and release audit. Record release_audit PASS/FAIL, snapshot path and publish_commands; do not publish.')
-    body.append('Managed handoff: contract=factory-worker/v2, workflow_contract=factory-workflow/v1, stage_key='+stage.key+'. Use the header STAGE and CYCLE; metadata.stage and the STAGE= value on the first summary line must be the identical string (the header STAGE, never the stage_key); include real acceptance, manifest and retained evidence metadata. Required stages and limits cannot be waived.')
+        body.append('Check that the work does what the request needs, run the gate and the release audit, and choose any further checks that fit. Record release_audit PASS/FAIL, what you checked (verification), the snapshot path and any publish_commands; do not publish.')
+    body.append('Managed handoff: contract=factory-worker/v2, workflow_contract=factory-workflow/v1, stage_key='+stage.key+'. Use the header STAGE and CYCLE in metadata.stage and metadata.cycle; include the manifest and retained evidence metadata. Required stages and limits cannot be waived.')
     writer=stage.kind in ('implement','repair')
     return dict(title=f'{name} ({root})',body='\n'.join(body),assignee=stage.profile,
                 workspace_kind='dir' if writer else 'scratch',workspace_path=project if writer else None,

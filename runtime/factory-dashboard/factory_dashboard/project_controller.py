@@ -11,16 +11,18 @@ import time
 
 from .model_policy import ConfigurationError
 from .project_cards import (QA_TESTER, INTEGRATION_QA, ART_PLAN, ART_MOCKUP, ROLE_FINDINGS, APPROVED_COMPARISON, APPROVED_REFERENCES, INSPECTION, REFERENCE_AUDIT, VISUAL_TRACE, ARCHITECT, COMPARISON, CONFLICT_CHECK, DIRECTOR, PLAN_CORRECTION, PLAN_CORRECTION_REVIEW, ART_FIT, ART_NO_INTERMEDIATE_REVIEW, ART_SHEETS, ART_SIZING, SOURCE_IS_YOURS, BLOCKED_NEEDS_EVIDENCE, INTEGRATION_SCENE, VERIFIER_NO_STYLE_JUDGEMENT, NO_VISUAL_JUDGEMENT, OWNED_CHECK, SCENE_GATE, CONTINUES, INSPECT_PATHS, PLAN_BLOCKED, PLAN_FINDING, STYLE_CHANGED, SUPERSEDED, WRITER_GATES,
-                            PLAN_REVIEW, REPLAN, RETRO, SCOPE, SPEC_CONSTRAINTS, TOOL_INCIDENTS, project_card)
+                            PLAN_REVIEW, REPLAN, RETRO, SCOPE, SPEC_CONSTRAINTS, TOOL_INCIDENTS, VERIFY, INTEGRATION_GOAL, project_card)
 from .project_decisions import (MAX_STAGE_RETRIES, constraint_view, constraints_of, normalize_decisions, preserved_conflict, record_applied, relevant_constraints,
                                 validate_plan_constraints, validate_spec_conflicts)
 from . import finding_rulings
 from . import scene_loop
 from .project_evidence import dedupe_artifacts, plan_evidence, retained_json, validate_comparison, validate_scene_similarity
 from . import project_references as refs
+from .project_migration import migrate_project
 from .project_policy import (CODE_REVIEWER, unity_project, MAX_ORCHESTRATION_RECOVERIES, MAX_PLAN_CORRECTIONS, MAX_REPLANS, blocking_findings, declared_domains, budget_used, finding_id,
-                             missing_baseline_tokens, plan_architecture_diff, repair_origin, finding_ac, planning_profiles, route_findings, rereview_profiles,
-                             review_profiles, scope_additions, uncovered_acs, describe_acs, validate_plan, validate_scope)
+                             missing_baseline_tokens, plan_architecture_diff, repair_origin, planning_profiles, route_findings, rereview_profiles,
+                             review_profiles, scope_additions, describe_task, task_text, validate_plan, validate_scope)
+from .findings import is_blocking, path_field
 
 REPAIR_LIMIT = 'Captured repair limit reached'
 MAX_HANDOFF_RETRIES = 2
@@ -35,11 +37,10 @@ MAX_PLAN_VALIDATION_RETRIES = 2
 # approved-reference scan at plan capture still applies. Set True to restore the reviewer stage (and, with it, plan correction).
 PLAN_REVIEW_ENABLED = False
 PLAN_SCHEMA = ('project-plan.json: {"tasks":[{"id":"lowercase-id","title":"...","owner":"developer|artist|sound-designer","dependencies":["task-id"],'
-               '"acceptance":{"AC1":"observable criterion"},"needs":{"art":false,"audio":false,"ui":false,"ux":false},"risk":"normal|high",'
-               '"preserve":["optional path"],"visual":["optional approved visual requirement ids V1.."]}],"constraints":[optional structured constraints]}; every task needs numbered acceptance criteria (each criterion text at most 1000 characters) '
-               '(AC1, AC2, ...); together the tasks cover every project AC; completed tasks stay byte-for-byte unchanged. A task id is lowercase letters, digits and hyphens only, starting with a letter, '
-               'at most 24 characters (no underscores, no "t_" prefix). Every requirement id you list in a task\'s "visual" must also be written (for example "V2") in that same task\'s acceptance text, '
-               'and every demanded requirement must be listed by at least one task.')
+               '"needs":{"art":false,"audio":false,"ui":false,"ux":false},"description":"optional: what the task delivers, in your own words","risk":"normal|high",'
+               '"preserve":["optional path"],"visual":["optional approved visual requirement ids V1.."]}],"constraints":[optional structured constraints]}; '
+               'completed tasks stay unchanged. A task id is lowercase letters, digits and hyphens only, starting with a letter, '
+               'at most 24 characters (no underscores, no "t_" prefix). Every demanded approved visual requirement must be listed in the "visual" list of at least one task.')
 # Worker-side formatting slips are retried; a missing or foreign run is about who completed the stage, never the worker's formatting.
 NOT_RETRYABLE = ('Missing or stale completed worker run', 'Worker ownership evidence is missing')
 from .tool_incidents import tool_blockers
@@ -80,13 +81,12 @@ OWNED_FILE = re.compile(r'[A-Za-z0-9_][A-Za-z0-9_./ +@=,-]*\.[A-Za-z0-9]{1,8}')
 
 
 def owned_paths(findings):
-    """The files a repair task is assigned to repair: the explicit file paths of each finding routed to it (`<id>|SEV|AC|path|text`). The path field may carry a region after the
+    """The files a repair task is assigned to repair: the explicit file paths of each finding routed to it (`<id>|SEV|path|text`). The path field may carry a region after the
     file (`dummy.png:x0-391`) and several files separated by `;` (later ones may omit the directory of the first). A token that is not an explicit file path (a pattern, an
     absolute or `..` path, prose such as "all seven dummy sprites") contributes nothing, so ownership that is missing or ambiguous leaves no owned files."""
     chosen = []
     for finding in findings or []:
-        parts = str(finding).split('|')
-        field = parts[3].strip() if len(parts) >= 5 else ''
+        field = path_field(str(finding)).strip()
         directory = ''
         for token in field.split(';'):
             path = re.sub(r':[xyXY]?[0-9][^/]*$', '', token.strip())
@@ -127,7 +127,7 @@ class ProjectController:
     def reconcile(self, conn, root, definition):
         conn.execute('CREATE TABLE IF NOT EXISTS factory_project_execution(root_id TEXT PRIMARY KEY,document TEXT NOT NULL)')
         row = conn.execute('SELECT document FROM factory_project_execution WHERE root_id=?', (root['root_id'],)).fetchone()
-        project = json.loads(row[0]) if row else dict(mode='scope', plans=[], tasks=[], completed=[], history=[], active_keys=[])
+        project = migrate_project(json.loads(row[0])) if row else dict(mode='scope', plans=[], tasks=[], completed=[], history=[], active_keys=[])
         task = self._board.get_task(conn, root['root_id'])
         if not task or task.status == 'archived':
             return self._controller._stop(conn, root, 'blocked', 'Project root is unavailable or archived')
@@ -164,7 +164,7 @@ class ProjectController:
                      (root['root_id'], json.dumps(project, sort_keys=True, allow_nan=False)))
 
     def _node(self, conn, root, definition, context, project, key, kind, profile, instructions, inputs, *, task=None, cycle=0):
-        from .workflow_templates import GAME_ART, GAME_AUDIO
+        from .workflow_templates import GAME_ART, GAME_AUDIO, current_text
         original = instructions
         for owner, notes in [('artist', GAME_ART), ('sound-designer', GAME_AUDIO)]:
             if profile == owner:
@@ -175,7 +175,7 @@ class ProjectController:
                     instructions += '\n' + notes['verify']
         for spec in (definition.prepare, definition.implement, definition.verify, definition.repair):
             if spec.profile == profile and spec.kind == kind:
-                extra = spec.instructions
+                extra = current_text(spec.instructions)
                 if profile in ('art-director', 'audio-director'):
                     # Replace the legacy asset-only preflight, preserving captured custom guidance.
                     extra = extra.replace(GAME_ART['prepare'], '').replace(GAME_AUDIO['prepare'], '')
@@ -263,10 +263,11 @@ class ProjectController:
             tries = project.setdefault('handoff_retries', {}).get(budget_key, 0)
             if reason in NOT_RETRYABLE or tries >= limit:
                 raise ConfigurationError(reason + ': ' + key)
+            self._refuse_repeat(project, key, token, reason, lambda: project['handoff_retries'].__setitem__(budget_key, limit))
             # A malformed handoff is a worker slip, not a failed milestone: retry only this stage, telling the worker exactly what to fix.
             project['handoff_retries'][budget_key] = tries + 1
             project.setdefault('orchestration_log', []).append(dict(kind='handoff_retry', key=key, attempt=tries + 1, reason=reason, at=int(time.time())))
-            project.setdefault('handoff_rejections', {})[key] = self._rejection(conn, row, result, kind, key, cycle, root, tries + 1, reason, limit)
+            project.setdefault('handoff_rejections', {})[key] = dict(self._rejection(conn, row, result, kind, key, cycle, root, tries + 1, reason, limit), token=token)
             project.setdefault('retry_keys', []).append(token)
             self._state.event(conn, root['root_id'], 'handoff_rejected', dict(key=key, task_id=row['task_id'], reason=reason, attempt=tries + 1))
             return self._node(conn, root, definition, context, project, key, kind, profile, original, [*inputs, row['task_id']], task=task, cycle=cycle)
@@ -298,25 +299,38 @@ class ProjectController:
         return row, result
 
     @staticmethod
+    def _refuse_repeat(project, key, token, reason, exhaust):
+        """A worker that was told exactly what was wrong and comes back with the same problem will not fix it by being told again: the
+        instruction, the validator or the tooling is the likelier cause. Stop with that diagnosis instead of re-running the same stage with
+        the same context. The stage's budget counts as spent (``exhaust``), so the human recovery paths are those of an exhausted budget:
+        fix the cause and re-evaluate the kept output, retry the stage, or grant extra_handoff_retries."""
+        previous = (project.get('handoff_rejections') or {}).get(key)
+        if previous and previous.get('token') == token and previous.get('reason') == reason:
+            exhaust()
+            project.setdefault('orchestration_log', []).append(dict(kind='repeated_rejection', key=key, reason=reason[:600], at=int(time.time())))
+            raise ConfigurationError('Repeated rejection, not retried: ' + key + ' was sent back with "' + reason[:300] + '" and returned the same problem. '
+                                     'Re-running it unchanged would repeat the result, so the cause is most likely in the stage instructions, the handoff check or a tool, '
+                                     'not in the worker. Fix that cause, then resume (the stage output is re-checked; no completed work is redone): ' + key)
+
+    @staticmethod
     def _approval_phrase(root_id, project):
         """The exact words that approve the awaiting plan: bound to this root, the plan's hash and the approved-references digest."""
         awaiting = project['awaiting']
         return f"APPROVE {root_id} {awaiting['sha256'][:12]} {(awaiting.get('references_digest') or project.get('references_digest') or 'none')[:12]}"
 
     def _reference_plan_errors(self, project, context, document, tasks):
-        """Reference-related plan problems (contradicting acceptance, traceability, an unamended bible), tolerant of a plan that also fails the schema check."""
+        """Reference-related plan problems (contradicting task text, traceability, an unamended bible), tolerant of a plan that also fails the schema check."""
         if tasks is None:
             raw = document.get('tasks') if isinstance(document, dict) else None
-            tasks = [dict(id=str(t.get('id')), title=str(t.get('title', '')), owner=t.get('owner'), visual=t.get('visual') if isinstance(t.get('visual'), list) else [],
-                          acceptance={str(k): str(v) for k, v in t['acceptance'].items()}) for t in (raw if isinstance(raw, list) else [])
-                     if isinstance(t, dict) and isinstance(t.get('acceptance'), dict)]
+            tasks = [describe_task(dict(t, id=str(t.get('id')), title=str(t.get('title', '')), visual=t.get('visual') if isinstance(t.get('visual'), list) else []))
+                     for t in (raw if isinstance(raw, list) else []) if isinstance(t, dict)]
         errors = []
         records = project['reference_records']
-        texts = {'task ' + t['id']: t.get('title', '') + ': ' + '; '.join(t['acceptance'].values()) for t in tasks}
+        texts = {'task ' + t['id']: task_text(t) for t in tasks}
         carried = {'task ' + t['id']: [i for i in t.get('visual', []) if isinstance(i, str)] for t in tasks}
         clash = refs.find_contradictions(records, texts, carried)
         if clash:
-            errors.append('Task acceptance contradicts, defers or replaces approved reference requirements: ' + self._describe(clash))
+            errors.append('Task text contradicts, defers or replaces approved reference requirements: ' + self._describe(clash))
         errors += refs.traceability_errors(records, tasks, self._bible_contradictions(project, context))
         return errors
 
@@ -344,7 +358,7 @@ class ProjectController:
         evidence = meta.get('blocked_evidence')
         how = ('Finishing BLOCKED needs metadata.blocked_evidence: [{"command": "<the exact command or file you tried>", "output": "<an excerpt of what it printed, at least 15 characters>"}]. '
                'BLOCKED is a last resort after a real attempt. These are never blockers because you do them yourself: a missing include-list entry (add it), a plan not staged in .factory (copy it from the card paths), '
-               'an unspecified pixel size (derive it), a path named in the acceptance text. Make the real attempt, then either finish the work or report the exact failure.')
+               'an unspecified pixel size (derive it), a path named in the task. Make the real attempt, then either finish the work or report the exact failure.')
         if not isinstance(evidence, list) or not evidence or len(evidence) > 10 or any(not isinstance(e, dict) or not str(e.get('command', '')).strip() or len(str(e.get('output', '')).strip()) < 15 for e in evidence):
             return 'Unsupported BLOCKED: no evidence of an attempt. ' + how
         try:
@@ -427,7 +441,7 @@ class ProjectController:
                 if candidates:
                     ruled = refs.validate_adjudication(retained_json(result.metadata['artifacts'], 'scan-adjudication.json'), candidates)
                     for entry in ruled:
-                        if entry['verdict'] == 'contradiction' and not any(entry['id'] in f and f.split('|', 4)[1] in ('BLOCKER', 'HIGH') for f in result.metadata.get('findings', [])):
+                        if entry['verdict'] == 'contradiction' and not any(entry['id'] in f and is_blocking(f) for f in result.metadata.get('findings', [])):
                             raise ConfigurationError('A contradiction ruling on ' + entry['id'] + ' needs a BLOCKER/HIGH finding naming that id')
             if profile == 'art-director':
                 if not mockup:
@@ -485,7 +499,7 @@ class ProjectController:
             sent = getattr(run, 'metadata', None) or {}
             kept = {k: v for k, v in sent.items() if k not in ('artifacts', 'worker_session_id')} if isinstance(sent, dict) else {}
             if len(json.dumps(kept, default=str)) > 4000:
-                kept = {k: v for k, v in kept.items() if k in ('contract', 'workflow_contract', 'root', 'stage_key', 'cycle', 'stage', 'verdict', 'manifest_sha12', 'ac_ids', 'ac_results')}
+                kept = {k: v for k, v in kept.items() if k in ('contract', 'workflow_contract', 'root', 'stage_key', 'cycle', 'stage', 'verdict', 'manifest_sha12')}
         except Exception:
             kept = {}
         required = dict(contract='factory-worker/v2', workflow_contract='factory-workflow/v1', root=root['root_id'], stage_key=key, stage=key,
@@ -493,8 +507,7 @@ class ProjectController:
         return dict(attempt=attempt, max_attempts=limit, rejected_task=row['task_id'], reason=reason or result.reason, required_identity=required,
                     instruction='Resubmit the handoff with the missing or wrong fields corrected. Keep what was valid; redo work only if the reason requires it. '
                                 'Prior attachments are readable from the rejected task: read them there, write your files again under $HERMES_KANBAN_WORKSPACE in THIS run and list those new absolute paths in '
-                                'kanban_complete(artifacts=[...]); never list paths from the rejected task or from any cache or scratch folder. '
-                                'The first line of the summary must be exactly VERDICT=<verdict> STAGE=<the same value as metadata.stage> CYCLE=<metadata.cycle> MANIFEST=<metadata.manifest_sha12>.',
+                                'kanban_complete(artifacts=[...]); never list paths from the rejected task or from any cache or scratch folder.',
                     previous_valid_metadata=kept)
 
     @staticmethod
@@ -569,13 +582,13 @@ class ProjectController:
         row, result = node
         try:
             document = retained_json(result.metadata['artifacts'], 'project-plan.json')
-            tasks = validate_plan(document, project['scope'], result.metadata['ac_ids'])
+            tasks = validate_plan(document, project['scope'])
             constraints = validate_plan_constraints(document.get('constraints'))
         except ConfigurationError as exc:
             return self._correction_failed(conn, root, project, correction, key, 'Corrected plan failed structural validation: ' + str(exc))
-        if sorted(result.metadata['ac_ids']) != sorted(project['ac_ids']) or plan_architecture_diff(project['tasks'], tasks):
-            changed = plan_architecture_diff(project['tasks'], tasks) or ['project acceptance IDs']
-            reason = 'Plan correction changed architecture or acceptance criteria (' + ', '.join(changed) + ')'
+        if plan_architecture_diff(project['tasks'], tasks):
+            changed = plan_architecture_diff(project['tasks'], tasks)
+            reason = 'Plan correction changed the architecture (' + ', '.join(changed) + ')'
             # A correction that outgrew its remit becomes a full architectural replan (full plan review, normal replan budget); only an exhausted budget stops for a human.
             if self._replan(conn, root, project, None, reason, correction['findings'], [correction['review_task'], row['task_id']]):
                 project.pop('correction', None)
@@ -600,7 +613,7 @@ class ProjectController:
         defect = self._defect([verdict])
         if defect:
             raise ConfigurationError('Plan correction review found an architectural change: ' + defect)
-        remaining = [reviewer + ':' + f for f in blocking_findings(verdict.metadata.get('findings', []))]
+        remaining = [reviewer + ':' + f for f in blocking_findings(verdict.metadata.get('findings', []), verdict.metadata.get('verdict'))]
         if remaining:
             return self._correction_failed(conn, root, project, correction, key, 'The focused review found unresolved findings', remaining)
         project['plans'] = [p for p in project['plans'] if p['profile'] != 'architect'] + [evidence]
@@ -621,7 +634,7 @@ class ProjectController:
             raise ConfigurationError(f'Plan correction budget exhausted after {used} attempts: {reason}')
         correction.update(attempt=used, findings=findings or correction['findings'])
         project.setdefault('handoff_rejections', {})[key] = dict(attempt=used, max_attempts=MAX_PLAN_CORRECTIONS, reason=reason,
-            instruction='Fix only what remains; the same limits apply: no task, owner, dependency or acceptance-criterion change, and original baselines stay.')
+            instruction='Fix only what remains; the same limits apply: no task, owner or dependency change, and original baselines stay.')
         return True
 
     def _replan(self, conn, root, project, task, reason, findings, inputs):
@@ -665,7 +678,7 @@ class ProjectController:
             for task_type, domain in [('art', 'art'), ('audio', 'audio')]:
                 if definition.task_type == task_type and not scope[domain]:
                     raise ConfigurationError('Scope contradicts the submitted asset task type')
-            project.update(scope=scope, scope_task=row['task_id'], planners=planning_profiles(scope), mode='planning', ac_ids=result.metadata['ac_ids'])
+            project.update(scope=scope, scope_task=row['task_id'], planners=planning_profiles(scope), mode='planning')
             project['plans'].append(plan_evidence('factory-orchestrator', row['task_id'], result.metadata))
             return True
         if mode == 'planning':
@@ -712,7 +725,7 @@ class ProjectController:
                 plan_document = retained_json(result.metadata['artifacts'], 'project-plan.json')
                 errors, tasks, plan_constraints = [], None, None
                 try:
-                    tasks = validate_plan(plan_document, project['scope'], result.metadata['ac_ids'])
+                    tasks = validate_plan(plan_document, project['scope'])
                     plan_constraints = validate_plan_constraints(plan_document.get('constraints'))
                 except ConfigurationError as exc:
                     errors.append(str(exc))
@@ -726,9 +739,11 @@ class ProjectController:
                 tries = project.setdefault('plan_validation_retries', {}).get(str(gen), 0)
                 if tries >= MAX_PLAN_VALIDATION_RETRIES:
                     raise ConfigurationError(f'Plan still failed validation after {tries} corrections: {exc}')
+                self._refuse_repeat(project, 'project-architect', f'project-architect:{gen}', 'Plan failed structural validation: ' + str(exc),
+                                    lambda: project['plan_validation_retries'].__setitem__(str(gen), MAX_PLAN_VALIDATION_RETRIES))
                 project['plan_validation_retries'][str(gen)] = tries + 1
                 project.setdefault('handoff_rejections', {})['project-architect'] = dict(
-                    attempt=tries + 1, max_attempts=MAX_PLAN_VALIDATION_RETRIES, rejected_task=row['task_id'],
+                    attempt=tries + 1, max_attempts=MAX_PLAN_VALIDATION_RETRIES, rejected_task=row['task_id'], token=f'project-architect:{gen}',
                     reason='Plan failed structural validation: ' + str(exc), required_schema=PLAN_SCHEMA,
                     instruction='Correct only what the validation errors name, keep every valid part of the plan, and resubmit project-plan.json. '
                                 'Your previous attachments are readable from the rejected task.')
@@ -740,12 +755,7 @@ class ProjectController:
             if any(done['id'] != 'integration' and previous.get(done['id']) not in tasks for done in project['completed']):
                 raise ConfigurationError('Replan changed a task that already passed')
             project['plans'] = [p for p in project['plans'] if p['profile'] != 'architect'] + [evidence]
-            project.update(ac_ids=result.metadata['ac_ids'], tasks=tasks, plan_constraints=plan_constraints, mode='plan_review' if PLAN_REVIEW_ENABLED else 'tasks')
-            project['uncovered_acs'] = uncovered_acs(tasks, project['ac_ids'])
-            if project['uncovered_acs']:
-                # Not a formatting error: the plan reviewer (when enabled) judges it, and the final integration task always states each one explicitly.
-                project.setdefault('orchestration_log', []).append(dict(kind='plan_uncovered_acs', generation=gen, acs=project['uncovered_acs'], at=int(time.time())))
-                self._state.event(conn, root['root_id'], 'plan_uncovered_acs', dict(generation=gen, acs=project['uncovered_acs']))
+            project.update(tasks=tasks, plan_constraints=plan_constraints, mode='plan_review' if PLAN_REVIEW_ENABLED else 'tasks')
             self._state.event(conn, root['root_id'], 'project_plan_captured', dict(tasks=tasks, plans=project['plans'], generation=gen))
             if not PLAN_REVIEW_ENABLED:
                 project.pop('replan', None)
@@ -761,7 +771,7 @@ class ProjectController:
             # The plan is the most expensive thing to get wrong, so it is reviewed before any task is written.
             gen = project.get('gen', 0)
             reviewer = CODE_REVIEWER
-            node = self._node(conn, root, definition, context, project, 'project-plan-review', 'prepare', reviewer, PLAN_REVIEW + self._uncovered_note(project),
+            node = self._node(conn, root, definition, context, project, 'project-plan-review', 'prepare', reviewer, PLAN_REVIEW,
                               self._inputs(project), cycle=gen)
             if not node:
                 return False
@@ -774,7 +784,7 @@ class ProjectController:
                 if ambiguous:
                     raise ProjectBlocked('Plan prose the reviewer could not rule on needs a human: ' + '; '.join(f"{e['id']} ({e['rationale'][:120]})" for e in ambiguous)
                                          + '. Resume with "SCAN-BENIGN <id>" for each you accept; anything else asks the reviewer again.')
-            blocking = [reviewer + ':' + f for f in blocking_findings(result.metadata.get('findings', []))]
+            blocking = [reviewer + ':' + f for f in blocking_findings(result.metadata.get('findings', []), result.metadata.get('verdict'))]
             if blocking:
                 classes = self._plan_classes(project, result, blocking)
                 if all(kind == 'correction' for kind in classes.values()):
@@ -813,7 +823,7 @@ class ProjectController:
             if task is None:
                 # A read-only verification is insufficient: the developer assembles the final project first.
                 project['integration'] = dict(id='integration', title='Final project integration', owner='developer',
-                    dependencies=[t['id'] for t in project['tasks']], acceptance=self._integration_acceptance(project), needs=project['scope'])
+                    dependencies=[t['id'] for t in project['tasks']], description=INTEGRATION_GOAL, needs=project['scope'])
                 project['mode'] = 'integration'
                 return True
         else:
@@ -835,7 +845,7 @@ class ProjectController:
         # Each repair agent receives only the findings routed to it, never the other agents' findings.
         mine = work.get('repair_findings', {}).get(work['repairs'][0]) if work['step'] == 'repairing' and work['repairs'] else None
         blocking = mine or work['blocking']
-        context = {**context, 'scope': [f.split('|', 1)[0] for f in blocking] or list(task['acceptance']), 'blocking': blocking,
+        context = {**context, 'scope': [f.split('|', 1)[0] for f in blocking] or [task['id']], 'blocking': blocking,
                    'baseline': work.get('manifest', 'none'), 'baseline_tgz': work.get('snapshot') or 'none',
                    'manifest': work.get('manifest', 'none')}
         prefix = self._prefix(project, task)
@@ -845,7 +855,7 @@ class ProjectController:
             key = prefix + ('-repair-' + profile if repair else '-implement')
             instructions = ('Repair only the supplied findings. Preserve director intent and completed task outputs. '
                             'Do not change the approved plan to make a mismatch pass. ' if repair else '')
-            instructions += 'Read every inherited plan and TASK acceptance criteria. Use the relevant production skill for assets. '
+            instructions += 'Read every inherited plan and the TASK. Decide how to deliver it and how to show it works. Use the relevant production skill for assets. '
             instructions += 'Integrate required art and audio outputs; run applicable checks and rebuild the cumulative project manifest.'
             instructions += (' This is the final integration: build the manifest with `fw.py manifest PROJECT_DIR --final`, so every path on the include list must exist.'
                              if task['id'] == 'integration' else
@@ -887,12 +897,6 @@ class ProjectController:
             if not node:
                 return False
             row, result = node
-            reported, expected = set(result.metadata['ac_ids']), set(task['acceptance'])
-            # An implement writer reports every task AC. A repair writer may report fewer (the findings it repaired) or may also
-            # name other known project ACs (task text often says "ac_status covers AC1..ACn"); an unknown ID or no task AC at all
-            # is still rejected. The verifier re-checks every task AC either way.
-            if (not reported or not reported <= set(project['ac_ids']) or not reported & expected) if repair else reported != expected:
-                raise ConfigurationError('Writer acceptance differs from the captured small-task plan')
             self._audit_start_check(conn, root, project, work, row, result, owned, repair)
             self._check_scene_repair(project, result, repair)
             work.update(writer_key=key, writer_task=row['task_id'], manifest=result.metadata['manifest_sha12'])
@@ -904,24 +908,21 @@ class ProjectController:
             work['step'] = 'verifying'
             return True
         writer_row = self._controller._rows(conn, root, work['writer_key'], cycle)[0]
-        writer = self._scoped_writer(self._controller._result(conn, writer_row), task)
+        writer = self._controller._result(conn, writer_row)
         if writer is None or not writer.valid or writer.metadata['manifest_sha12'] != work['manifest']:
             raise ConfigurationError('Captured writer evidence is no longer valid')
         inputs = list(dict.fromkeys([*self._inputs(project), *work['writer_inputs'], work['writer_task']]))
         # Verification is a prerequisite, not a parallel member of the review panel.
         node = self._node(conn, root, definition, context, project, prefix + '-verify', 'verify', 'verifier',
-                          'Verify only TASK acceptance IDs against the exact cumulative manifest. Run tests, integration checks, asset lint gates and release audit. '
-                          'Record repair_domains (code/art/audio) for failed asset or integration checks. Missing tools are environment gaps, never passes. '
-                          'Never use inline interpreter flags such as python -c or node -e (the safety guard blocks them): read files with the file tools or run a script file. '
-                          + VERIFIER_NO_STYLE_JUDGEMENT + '\n' + WRITER_GATES + '\n' + TOOL_INCIDENTS + '\n' + SPEC_CONSTRAINTS + '\n' + PLAN_FINDING + self._style_note(conn, project),
+                          VERIFY + '\n' + VERIFIER_NO_STYLE_JUDGEMENT + '\n' + WRITER_GATES + '\n' + TOOL_INCIDENTS + '\n' + SPEC_CONSTRAINTS + '\n' + PLAN_FINDING + self._style_note(conn, project),
                           inputs, task=task, cycle=cycle)
         if not node:
             return False
         verifier_row, verifier = node
-        verifier = self._scoped_verifier(verifier, task)
         blockers = tool_blockers(verifier.metadata)
-        if any(v == 'unverified:environment' for v in verifier.metadata['ac_results'].values()) or blockers:
-            raise ProjectBlocked('Verification requires unavailable environment or tools' + (': ' + '; '.join(blockers) if blockers else ''))
+        if verifier.metadata.get('environment_blocked') or blockers:
+            gaps = verifier.metadata.get('environment_gaps') or {}
+            raise ProjectBlocked('Verification requires unavailable environment or tools' + (': ' + '; '.join([*blockers, *(f'{k} ({v})' for k, v in gaps.items())]) if blockers or gaps else ''))
         preliminary = self._evaluate(writer, [verifier], work, definition, context, project)
         if preliminary.decision == 'repair' and not self._spec_check(conn, root, definition, context, project, task, work, cycle, prefix,
                                                                       [verifier], preliminary, [*inputs, verifier_row['task_id']]):
@@ -937,7 +938,7 @@ class ProjectController:
         profiles = self._panel(task, work, project.get('qa_tester', False))
         readers, rows, waiting = [verifier], [verifier_row], False
         for profile in profiles:
-            instructions = 'Review only your discipline against TASK acceptance and the inherited plans; report actionable findings.\n' + (NO_VISUAL_JUDGEMENT + '\n' if profile != 'art-reviewer' else '') + TOOL_INCIDENTS + '\n' + SPEC_CONSTRAINTS + '\n' + PLAN_FINDING
+            instructions = 'Review your discipline: judge whether the delivered work does what the TASK and the user\'s request need, against the inherited plans; report actionable findings.\n' + (NO_VISUAL_JUDGEMENT + '\n' if profile != 'art-reviewer' else '') + TOOL_INCIDENTS + '\n' + SPEC_CONSTRAINTS + '\n' + PLAN_FINDING
             human_approved = bool(refs.authoritative(project.get('reference_records', [])))
             scene_gate = profile == 'art-reviewer' and human_approved and task['id'] == 'integration'
             if profile == 'art-reviewer':
@@ -1032,7 +1033,7 @@ class ProjectController:
         assessor = CODE_REVIEWER
         shown = {c['id']: c for found in relevant.values() for c in found}
         text = (CONFLICT_CHECK + '\nFINDINGS ' + json.dumps(list(decision.blocking), sort_keys=True)
-                + '\nCONSTRAINTS ' + json.dumps([{k: v for k, v in c.items() if k in ('id', 'kind', 'reason', 'preserve', 'paths', 'colors', 'rules', 'acs') and v}
+                + '\nCONSTRAINTS ' + json.dumps([{k: v for k, v in c.items() if k in ('id', 'kind', 'reason', 'preserve', 'paths', 'colors', 'rules') and v}
                                                   for c in shown.values()], sort_keys=True))
         node = self._node(conn, root, definition, context, project, prefix + '-conflict-check', 'review', assessor, text, inputs, task=task, cycle=cycle)
         if node is None:
@@ -1063,7 +1064,9 @@ class ProjectController:
                                              writer_task=work['writer_task'], manifest=work['manifest'], style_changed=bool(work.get('style_changed'))))
             if task['id'] == 'integration':
                 project['delivery'] = dict(outcome='LOCAL_DELIVERED', manifest_sha12=work['manifest'],
-                    ac_results=verifier.metadata['ac_results'], snapshot=verifier.metadata.get('snapshot'),
+                    verification=dict(verdict=verifier.metadata['verdict'], release_audit=verifier.metadata.get('release_audit'), findings=verifier.metadata.get('findings', []),
+                                      **({'checks': verifier.metadata['verification']} if verifier.metadata.get('verification') else {})),
+                    snapshot=verifier.metadata.get('snapshot'),
                     snapshot_attached=verifier.metadata['snapshot_attached'], publish_commands=verifier.metadata['publish_commands'],
                     tasks=project['completed'], execution_version=2)
                 self._terminal(conn, root, project, 'delivered', 'All tasks and final integration passed')
@@ -1084,8 +1087,8 @@ class ProjectController:
             domains = [d for reader in readers if reader.metadata.get('verdict') not in ('PASS', 'NO_BLOCKING_FINDINGS')
                        for d in declared_domains(reader.metadata.get('repair_domains'))]
             integration = task['id'] == 'integration'
-            # Integration failures belong to whoever produced the failing acceptance criterion, not to a default fixer.
-            ac_owners = {ac: sorted({t['owner'] for t in project['tasks'] if ac in t['acceptance']}) for ac in project['ac_ids']} if integration else None
+            # A finding about an asset file goes to the agent that produces that kind of asset, when the project has one.
+            producers = {t['owner'] for t in project['tasks']} & {'artist', 'sound-designer'}
             # A repair that would change a path the approved plan or the human froze is a decision, not a task to dispatch.
             frozen = constraints_of(project)
             for finding in decision.blocking:
@@ -1093,16 +1096,13 @@ class ProjectController:
                 if constraint:
                     raise ProjectBlocked('Repair conflicts with an approved constraint (' + constraint['reason'] + '): ' + finding
                                          + '. A human must waive this finding for that path or amend the plan.')
-            routes = route_findings(decision.blocking, task['owner'], domains, ac_owners)
+            routes = route_findings(decision.blocking, task['owner'], domains, producers)
             profiles = list(routes)
             allowed = {'fixer', *(['artist'] if project['scope']['art'] else []), *(['sound-designer'] if project['scope']['audio'] else [])}
             if not set(profiles) <= allowed:
                 raise ConfigurationError('Repair expands the captured project scope')
-            panel = attribution = None
-            if integration:
-                attribution = {ac: [t['id'] for t in project['tasks'] if ac in t['acceptance']]
-                               for ac in sorted({finding_ac(f) for f in decision.blocking} - {None})}
-            else:
+            panel = None
+            if not integration:
                 # Re-review only what the repair touches. Reviews that never ran stay owed.
                 full = self._panel(task, {})
                 owed = [] if reviewed else work.get('panel') if work.get('reviewed') else None
@@ -1110,10 +1110,11 @@ class ProjectController:
                     wanted = {*owed, *rereview_profiles(full, decision.blocking, profiles)}
                     panel = [p for p in full if p in wanted] or None
                 work['reviewed'] = bool(reviewed or work.get('reviewed'))
-            record.update(repairs=list(profiles), rereview=panel or 'all', attribution=attribution)
+            record.update(repairs=list(profiles), rereview=panel or 'all')
             self._state.event(conn, root['root_id'], 'project_repair_routed', dict(task=task['id'], cycle=work['cycle'],
-                              repairs=list(profiles), rereview=panel or 'all', attribution=attribution))
-            work.update(panel=panel, attribution=attribution)
+                              repairs=list(profiles), rereview=panel or 'all'))
+            work.update(panel=panel)
+            work.pop('attribution', None)
             origin = repair_origin(decision.blocking)
             if 'charges' not in work:  # keep a recorded task's earlier repairs on the audit trail
                 work['charges'] = [dict(cycle=i, kind='product', reason='recorded before charges existed') for i in range(work['cycle'])]
@@ -1255,55 +1256,9 @@ class ProjectController:
         project.update(mode='finished', active_keys=[])
         return False
 
-    @staticmethod
-    def _scoped_verifier(verifier, task):
-        """Only this task's acceptance IDs are judged. A verifier that also lists other project IDs (task text often says "ac_status covers
-        AC1..ACn") is not blocked by criteria that belong to other tasks; what it reported for them is kept, but ignored. A task ID it
-        omits still fails the gate's coverage check."""
-        results = verifier.metadata.get('ac_results') if verifier.valid else None
-        if not isinstance(results, dict) or set(results) <= set(task['acceptance']):
-            return verifier
-        kept = {ac: outcome for ac, outcome in results.items() if ac in task['acceptance']}
-        ignored = {ac: outcome for ac, outcome in results.items() if ac not in task['acceptance']}
-        return replace(verifier, metadata={**verifier.metadata, 'ac_results': kept, 'ac_results_ignored': ignored})
-
-    @staticmethod
-    def _scoped_writer(writer, task):
-        """A repair writer's evidence covers the task's acceptance IDs, whatever extra or fewer IDs it listed; the gate then compares
-        it with the verifier's results for exactly the task's criteria. The IDs it reported are kept for the record."""
-        if writer is None or not writer.valid or writer.kind != 'repair':
-            return writer
-        expected = sorted(task['acceptance'])
-        if sorted(writer.metadata['ac_ids']) == expected:
-            return writer
-        return replace(writer, metadata={**writer.metadata, 'ac_ids': expected, 'ac_ids_reported': list(writer.metadata['ac_ids'])})
-
     def _repair_done(self, conn, root, prefix, work):
         rows = self._controller._rows(conn, root, prefix + '-repair-' + work['repairs'][0], work['cycle'])
         return bool(rows) and rows[0]['accepted_run_id'] is not None
-
-    @staticmethod
-    def _uncovered_note(project):
-        uncovered = project.get('uncovered_acs') or []
-        if not uncovered:
-            return ''
-        return ('\nUNCOVERED ACCEPTANCE CRITERIA: no task states ' + ', '.join(uncovered) + '. This is not a formatting error and is not waved through: '
-                'if one of them is a functional requirement that no planned task delivers, or an architectural gap, report it as a BLOCKER finding that names its AC id so the architect adds a task. '
-                'Report nothing only when the criterion is genuinely satisfied by the planned tasks together, or is a final integration check by nature; the final integration task will then state it explicitly.')
-
-    @staticmethod
-    def _integration_acceptance(project):
-        """One criterion per project AC. An AC no task states becomes explicit, actionable integration work instead of a bare pointer."""
-        uncovered = project.get('uncovered_acs') or []
-        text = {}
-        if uncovered:
-            plan = next((p for p in project.get('plans', []) if p['profile'] == 'architect'), None)
-            try:
-                text = describe_acs(Path(plan['path']).read_text(), uncovered) if plan else {}
-            except OSError:
-                text = {}
-        return {ac: ('NOT STATED BY ANY PLANNED TASK: implement and verify it here. ' + (text.get(ac) + ' ' if text.get(ac) else '') + 'Project PLAN.md: ' + ac)
-                if ac in uncovered else 'Project PLAN.md: ' + ac for ac in project['ac_ids']}
 
     def _style_note(self, conn, project):
         """The card text for stages that run after a completed task amended art/style/: the plan's pinned style hash is stale then."""
@@ -1342,7 +1297,7 @@ class ProjectController:
         except (OSError, ValueError):
             hashes = {}
         differences, diagnosis = list(record['differences']), record['diagnosis']
-        if incomplete:    # a scene that still misses required elements fails acceptance whatever it scored: record it as a failed attempt with that as the top difference
+        if incomplete:    # a scene that still misses required elements fails whatever it scored: record it as a failed attempt with that as the top difference
             differences = [dict(aspect='missing_detail', description='required elements are not in the scene: ' + ', '.join(incomplete), impact=5, responsible='scene settings',
                                 repair='build the missing required elements into the scene: ' + ', '.join(incomplete))] + differences
             diagnosis = (diagnosis + ' ' if diagnosis else '') + 'The scene is incomplete: it is missing ' + ', '.join(incomplete) + ', so it cannot be accepted.'
@@ -1505,6 +1460,8 @@ class ProjectController:
         if root['phase'] not in stopped or project.get('terminal', {}).get('phase') not in stopped:
             raise ConfigurationError('Only an infrastructure-blocked project can resume; changed scope requires a new task')
         project.update(mode=project['resume_mode'], active_keys=[], recoveries=project.get('recoveries', 0)+1, recovery_note=note)
+        for rejection in project.get('handoff_rejections', {}).values():
+            rejection.pop('token', None)   # a human acted: a rejection after this resume is not a repeat of one before it
         if decided['extra_handoff_retries']:
             # A bounded, audited human grant: the exhausted budgets get this many attempts back. Approvals, the approved plan and every other state stay as they are.
             grant = decided['extra_handoff_retries']

@@ -252,4 +252,4 @@ class ReferenceFlow(unittest.TestCase):
     def visual_task(self, **change):
         ids = [r['id'] for r in refs.required_requirements(self.loaded['references'])]
         return {**dict(id='look', title='Presentation', owner='developer', dependencies=[], needs={**NEEDS, 'art': True}, visual=ids,
-                       acceptance={'AC1': ' and '.join(f'{i} is visible in the rendered game' for i in ids)}), **change}
+                       description=' and '.join(f'{i} is visible in the rendered game' for i in ids)), **change}

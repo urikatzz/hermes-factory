@@ -268,13 +268,13 @@ FIELD = re.compile(r"^([A-Z_]+):[ \t]*(.*)$")
 
 
 def parse_ticket(body):
-    """FACTORY_TICKET v1 header: single-line fields, then ACCEPTANCE:/REQUEST: blocks run to the next field."""
+    """FACTORY_TICKET v1 header: single-line fields, then a REQUEST: block that runs to the next field (an older ACCEPTANCE: block joins the request)."""
     if (body or "").startswith(("FACTORY_TICKET v2\n", "FACTORY_TICKET v3\n")):
         fields = json.loads(body.split("\n", 1)[1])
-        allowed = {"PROJECT", "TYPE", "ACCEPTANCE", "REQUEST"}
+        allowed = {"PROJECT", "TYPE", "ACCEPTANCE", "REQUEST"}   # ACCEPTANCE: older tickets; its text joins the request
         if (body or "").startswith("FACTORY_TICKET v3\n"):
             allowed.add("WORKFLOW")
-        if not isinstance(fields, dict) or set(fields) != allowed:
+        if not isinstance(fields, dict) or not {"PROJECT", "TYPE", "REQUEST"} <= set(fields) or set(fields) - allowed:
             raise ValueError("Invalid structured Factory ticket fields")
         if "WORKFLOW" in fields:
             selection = fields["WORKFLOW"]
@@ -286,7 +286,7 @@ def parse_ticket(body):
             raise ValueError("Factory ticket requires project and request")
         if fields["TYPE"] not in {"feature", "bug", "chore", "art", "audio"}:
             raise ValueError("Invalid Factory ticket type")
-        return fields
+        return fold_acceptance(fields)
     fields, cur = {}, None
     for line in (body or "").splitlines():
         m = FIELD.match(line)
@@ -295,7 +295,16 @@ def parse_ticket(body):
             fields[cur] = m.group(2)
         elif cur:
             fields[cur] += "\n" + line
-    return {k: v.strip() for k, v in fields.items()}
+    return fold_acceptance({k: v.strip() for k, v in fields.items()})
+
+
+def fold_acceptance(fields):
+    """Older tickets carry a separate ACCEPTANCE block. What the user wrote there is part of what they asked for: it joins the
+    request as plain text, and no separate acceptance field travels further."""
+    extra = fields.pop("ACCEPTANCE", None)
+    if isinstance(extra, str) and extra.strip() and extra.strip().lower() != "none":
+        fields["REQUEST"] = (fields.get("REQUEST") or "").rstrip() + "\n\n" + extra.strip()
+    return fields
 
 
 def slugify(s):

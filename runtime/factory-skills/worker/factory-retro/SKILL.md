@@ -15,6 +15,6 @@ Write `RETRO.md` in the assigned scratch workspace:
 4. What worked and should be preserved.
 5. Decisions that require the user's approval.
 
-Use the managed worker handoff, retain `RETRO.md`, and use the inherited project AC IDs in `ac_ids`. Finish DONE only after the report exists. Do not rewrite the project plan. If evidence is missing, say so; do not fabricate usage, costs, timings or tool results.
+Use the managed worker handoff and retain `RETRO.md`. Finish DONE only after the report exists. Do not rewrite the project plan. If evidence is missing, say so; do not fabricate usage, costs, timings or tool results.
 
 Never modify Factory code, skills, profiles, configuration, templates, model defaults or the project. Never publish, commit, push or create work. Recommendations require a separate authorized implementation task. A failed project remains failed; retro cannot waive its findings.

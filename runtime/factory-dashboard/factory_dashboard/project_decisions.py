@@ -1,18 +1,18 @@
 """Human decisions and structured constraints the controller must honour.
 
 Waivers
-    A waiver lets one named acceptance criterion pass for one named path (or narrow glob), optionally for one reviewer. It never
-    edits or hides the reviewer's finding: the original text stays in the gate decision and in the waiver's audit trail. There is no
-    global waiver; a missing criterion, a missing path or a catch-all pattern is rejected.
+    A waiver lets blocking findings on one named path (or narrow glob) pass, optionally only one reviewer's and optionally only findings
+    whose text contains one of its ``claim`` terms. It never edits or hides the reviewer's finding: the original text stays in the gate
+    decision and in the waiver's audit trail. There is no global waiver; a missing path or a catch-all pattern is rejected.
 
 Constraints
-    Machine-readable requirements that approved plans or a human fixed, of six kinds:
+    Machine-readable requirements that approved plans or a human fixed, of five kinds:
       immutable     paths that must stay unchanged            (preserve: [paths])
       palette       the only colours a scope may use          (colors: ['#RRGGBB'], optional paths scope)
       layout        required geometry or arrangement          (rules: [text], optional paths scope)
       architecture  structural decisions to respect           (rules: [text], optional paths scope)
       behavior      required runtime behaviour                (rules: [text], optional paths scope)
-      acceptance    criteria that must stay satisfied         (acs: ['AC8'], optional rules)
+    (An older ``acceptance`` constraint is read as a behavior constraint with its rules; one with no rules says nothing and is dropped.)
     Reviewers and fixers receive them in their cards. Only immutable paths can be checked mechanically; for the rest a reviewer or the
     conflict assessment reports ``spec_conflicts`` (a finding or repair that contradicts a constraint), which the controller treats
     as a specification conflict for a human, not as an implementation defect to spend repair budget on.
@@ -36,13 +36,13 @@ import json
 import re
 import time
 
+from .findings import file_of, parse as parse_finding
 from .model_policy import ConfigurationError
 from .task_settings import RoleSettings
 
-AC_ID = re.compile(r'AC(?:[0-9]+|-GATE)')
 HEX_COLOR = re.compile(r'#[0-9A-Fa-f]{6}')
 CATCH_ALL = {'*', '**', '**/*', '*/*', '/', '.', './', '/*'}
-KINDS = ('immutable', 'palette', 'layout', 'architecture', 'behavior', 'acceptance')
+KINDS = ('immutable', 'palette', 'layout', 'architecture', 'behavior')
 MAX_EXTRA_REPAIRS = 2
 EXHAUSTION = ('human_review',)  # an exhausted repair budget always stops for a human; the key is kept so old decision files still load
 MAX_MODEL_OVERRIDES = 4
@@ -81,6 +81,8 @@ def normalize_constraint(item, source='human', note='', stamp=0):
     if not isinstance(item, dict) or set(item) - {'kind', 'reason', 'preserve', 'paths', 'colors', 'rules', 'acs'}:
         raise ConfigurationError('Invalid constraint fields')
     kind = item.get('kind', 'immutable' if 'preserve' in item else None)
+    if kind == 'acceptance':
+        kind = 'behavior'   # older plans and decision files: what must stay true is a behaviour rule
     if kind not in KINDS:
         raise ConfigurationError('A constraint kind must be one of: ' + ', '.join(KINDS))
     reason = item.get('reason')
@@ -89,7 +91,7 @@ def normalize_constraint(item, source='human', note='', stamp=0):
     if item.get('paths') is not None and not isinstance(item['paths'], list):
         raise ConfigurationError('Constraint paths must be a list')
     paths = [_pattern(p, 'constraint scope') for p in item['paths']] if item.get('paths') else []
-    stored = dict(kind=kind, reason=reason.strip(), preserve=[], paths=paths, colors=[], rules=[], acs=[])
+    stored = dict(kind=kind, reason=reason.strip(), preserve=[], paths=paths, colors=[], rules=[])
     if kind == 'immutable':
         stored['preserve'] = validate_preserve(item.get('preserve'))
         if not stored['preserve']:
@@ -99,12 +101,6 @@ def normalize_constraint(item, source='human', note='', stamp=0):
         if not isinstance(colors, list) or not colors or any(not isinstance(c, str) or not HEX_COLOR.fullmatch(c) for c in colors):
             raise ConfigurationError('A palette constraint requires a list of #RRGGBB colors')
         stored['colors'] = sorted({c.upper() for c in colors})
-    elif kind == 'acceptance':
-        acs = item.get('acs')
-        if not isinstance(acs, list) or not acs or any(not isinstance(a, str) or not AC_ID.fullmatch(a) for a in acs):
-            raise ConfigurationError('An acceptance constraint requires acceptance IDs')
-        stored['acs'] = sorted(set(acs))
-        stored['rules'] = _text_list(item['rules'], 'rules') if item.get('rules') else []
     else:
         stored['rules'] = _text_list(item.get('rules'), 'rules')
     digest = hashlib.sha256(json.dumps(stored, sort_keys=True).encode()).hexdigest()[:8]
@@ -130,18 +126,20 @@ def normalize_decisions(decisions, note, now=None):
     stamp = int(time.time() if now is None else now)
     waivers = []
     for item in decisions.get('waivers') or []:
-        if not isinstance(item, dict) or set(item) - {'ac', 'path', 'source', 'reason'}:
-            raise ConfigurationError('Invalid waiver fields')
-        ac, reason, source = item.get('ac'), item.get('reason'), item.get('source')
-        if not isinstance(ac, str) or not AC_ID.fullmatch(ac):
-            raise ConfigurationError('A waiver must name one acceptance criterion')
+        if not isinstance(item, dict) or set(item) - {'ac', 'path', 'source', 'reason', 'claim'}:
+            raise ConfigurationError('Invalid waiver fields: a waiver is {"path", "reason", "source" (optional reviewer), "claim" (optional terms)}')
+        reason, source = item.get('reason'), item.get('source')   # 'ac' from older decision files is accepted and ignored
+        claim = item.get('claim') or []
+        if not isinstance(claim, list) or len(claim) > 10 or any(not isinstance(t, str) or not 3 <= len(t.strip()) <= 40 for t in claim):
+            raise ConfigurationError('A waiver claim is a list of up to 10 terms (3-40 characters) that the finding text must contain')
         if not isinstance(reason, str) or len(reason.strip()) < 10:
             raise ConfigurationError('A waiver requires a reason of at least 10 characters')
         if source is not None and (not isinstance(source, str) or not re.fullmatch(r'[a-z][a-z-]*', source)):
             raise ConfigurationError('A waiver source must be a reviewer profile name')
         path = _pattern(item.get('path'), 'waiver')
-        wid = 'w_' + hashlib.sha256(f'{ac}|{path}|{source}|{reason}'.encode()).hexdigest()[:8]
-        waivers.append(dict(id=wid, ac=ac, path=path, source=source, reason=reason.strip(), note=note.strip()[:500],
+        claim = sorted({t.strip().lower() for t in claim})
+        wid = 'w_' + hashlib.sha256(f'{path}|{source}|{reason}|{",".join(claim)}'.encode()).hexdigest()[:8]
+        waivers.append(dict(id=wid, path=path, source=source, claim=claim, reason=reason.strip(), note=note.strip()[:500],
                             recorded_at=stamp, applied=[]))
     constraints = [normalize_constraint(item, 'human', note, stamp) for item in decisions.get('constraints') or []]
     extra = decisions.get('extra_repairs', 0)
@@ -198,12 +196,8 @@ def _ruling_list(value, note):
 
 
 def finding_file(finding):
-    """The file a finding cites: 'profile:F1|HIGH|AC10|path[:line-or-symbol]|text' -> 'path'."""
-    parts = finding.split('|', 4)
-    if len(parts) != 5:
-        return None
-    path = parts[3].strip().split(':', 1)[0].strip()
-    return path if path and path != '-' else None
+    """The file a finding cites: 'profile:F1|HIGH|path[:line-or-symbol]|text' -> 'path' (older findings with a criterion field read the same)."""
+    return file_of(finding)
 
 
 def _matches(path, pattern):
@@ -211,24 +205,26 @@ def _matches(path, pattern):
 
 
 def waiver_for(finding, waivers):
-    """The waiver that covers this finding (same criterion, matching path, matching reviewer when named), else None."""
-    parts = finding.split('|', 4)
-    path = finding_file(finding)
-    if len(parts) != 5 or not path:
+    """The waiver that covers this finding (matching path, matching reviewer and claim term when named), else None."""
+    parsed, path = parse_finding(finding), finding_file(finding)
+    if not parsed or not path:
         return None
-    source = finding.split(':', 1)[0] if re.match(r'[a-z]+(?:-[a-z]+)*:F[0-9]+\|', finding) else None
+    text = finding.lower()
     for waiver in waivers or ():
-        if parts[2] == waiver['ac'] and _matches(path, waiver['path']) and waiver.get('source') in (None, source):
+        if _matches(path, waiver['path']) and waiver.get('source') in (None, parsed['source']) \
+                and (not waiver.get('claim') or any(term in text for term in waiver['claim'])):
             return waiver
     return None
 
 
 def constraint_view(constraint):
-    """A stored constraint in the current shape (older decisions stored only preserve + reason)."""
+    """A stored constraint in the current shape (older decisions stored only preserve + reason; an older acceptance constraint is a behavior rule)."""
     if 'kind' in constraint and 'id' in constraint:
-        return constraint
+        if constraint['kind'] == 'acceptance':
+            return {**{k: v for k, v in constraint.items() if k != 'acs'}, 'kind': 'behavior'} if constraint.get('rules') else None
+        return {k: v for k, v in constraint.items() if k != 'acs'}
     legacy = dict(kind='immutable', reason=constraint.get('reason', 'preserved path'), preserve=list(constraint.get('preserve', [])),
-                  paths=[], colors=[], rules=[], acs=[])
+                  paths=[], colors=[], rules=[])
     digest = hashlib.sha256(json.dumps(legacy, sort_keys=True).encode()).hexdigest()[:8]
     return {**constraint, **legacy, 'id': 'c_' + digest}
 
@@ -241,7 +237,7 @@ def constraints_of(project):
             found.append(constraint_view(dict(preserve=task['preserve'], reason=f"task {task['id']} must leave these paths unchanged", source='plan')))
     found += [constraint_view(c) for c in project.get('plan_constraints', [])]
     found += [constraint_view(c) for c in project.get('constraints', [])]
-    return list({c['id']: c for c in found}.values())
+    return list({c['id']: c for c in found if c}.values())
 
 
 def preserved_conflict(finding, constraints):
@@ -256,20 +252,14 @@ def preserved_conflict(finding, constraints):
 
 
 def relevant_constraints(finding, constraints):
-    """Non-mechanical constraints a repair of this finding could plausibly contradict: same scope path, same criterion or unscoped."""
-    path, parts = finding_file(finding), finding.split('|', 4)
-    ac = parts[2] if len(parts) == 5 else None
+    """Non-mechanical constraints a repair of this finding could plausibly contradict: same scope path or unscoped."""
+    path = finding_file(finding)
     result = []
     for constraint in constraints:
-        kind = constraint.get('kind', 'immutable')
-        if kind == 'immutable':
+        if constraint.get('kind', 'immutable') == 'immutable':
             continue
         scoped = constraint.get('paths') or []
-        if kind == 'acceptance' and ac in constraint.get('acs', []):
-            result.append(constraint)
-        elif scoped and path and any(_matches(path, p) for p in scoped):
-            result.append(constraint)
-        elif not scoped and kind != 'acceptance':
+        if not scoped or (path and any(_matches(path, p) for p in scoped)):
             result.append(constraint)
     return result
 

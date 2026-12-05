@@ -1,6 +1,7 @@
 """Pure project planning, reviewer selection and specialist repair policy."""
 import re
 from .model_policy import ConfigurationError
+from .findings import file_of, is_blocking, severity
 from .project_decisions import validate_preserve
 
 V2_PROFILES = (
@@ -55,20 +56,10 @@ def unity_project(project_dir):
         return False
 
 
-def blocking_findings(findings):
-    result = []
-    for finding in findings:
-        _, severity, ac, _, _ = finding.split('|', 4)
-        if severity in ('BLOCKER', 'HIGH') or (severity == 'MEDIUM' and ac != '-'):
-            result.append(finding)
-    return result
-
-
-def finding_ac(finding):
-    """Acceptance ID of a gate finding: 'AC1: fail' or 'profile:F1|HIGH|AC1|path|text'."""
-    parts = finding.split('|', 4)
-    value = parts[2] if len(parts) == 5 else finding.split(':', 1)[0]
-    return value if re.fullmatch(r'AC(?:[0-9]+|-GATE)', value) else None
+def blocking_findings(findings, verdict=None):
+    """BLOCKER and HIGH always block; a reader that asked for changes (CHANGES_REQUIRED/FAIL) also means its MEDIUM findings."""
+    changes = verdict in ('CHANGES_REQUIRED', 'FAIL')
+    return [f for f in findings or [] if is_blocking(f) or (changes and severity(f) == 'MEDIUM')]
 
 
 def scope_additions(value, scope):
@@ -88,7 +79,7 @@ def rereview_profiles(panel, findings, repairs):
     return [p for p in panel if p in wanted]
 
 
-def validate_plan(document, scope, project_ac_ids):
+def validate_plan(document, scope):
     validate_scope(scope)
     if not isinstance(document, dict) or 'tasks' not in document:
         raise ConfigurationError('Project plan must contain a tasks list')  # extra informational top-level keys are ignored
@@ -96,12 +87,16 @@ def validate_plan(document, scope, project_ac_ids):
     if not isinstance(tasks, list) or not 1 <= len(tasks) <= 40:
         raise ConfigurationError('Project plan requires 1 to 40 small tasks')
     by_id = {}
-    covered = set()
     errors = []
     for task in tasks:
         try:
-            if not isinstance(task, dict) or set(task) - {'risk', 'preserve', 'visual'} != {'id', 'title', 'owner', 'dependencies', 'acceptance', 'needs'}:
-                raise ConfigurationError('Invalid task fields')
+            if not isinstance(task, dict):
+                raise ConfigurationError('A task must be an object')
+            missing = [f for f in ('id', 'title', 'owner', 'needs') if f not in task]
+            if missing:
+                raise ConfigurationError('Task is missing ' + ', '.join(missing))
+            task.setdefault('dependencies', [])
+            describe_task(task)
             if 'preserve' in task:
                 task['preserve'] = validate_preserve(task['preserve'])
             if task.get('risk', 'normal') not in ('normal', 'high'):
@@ -121,11 +116,6 @@ def validate_plan(document, scope, project_ac_ids):
             for owner, domain in [('artist', 'art'), ('sound-designer', 'audio')]:
                 if task['owner'] == owner and not needs[domain]:
                     raise ConfigurationError('Asset task must declare its specialist domain')
-            ac = task['acceptance']
-            if not isinstance(ac, dict) or not ac or any(not isinstance(k, str) or not re.fullmatch(r'AC(?:[0-9]+|-GATE)', k)
-                    or not isinstance(v, str) or not v.strip() for k, v in ac.items()):
-                raise ConfigurationError('Task requires numbered acceptance criteria (keys AC1, AC2.., each a non-empty string)')
-            covered.update(ac)
             deps = task['dependencies']
             if not isinstance(deps, list) or any(not isinstance(d, str) for d in deps) or len(deps) != len(set(deps)):
                 raise ConfigurationError('Invalid task dependencies')
@@ -135,8 +125,6 @@ def validate_plan(document, scope, project_ac_ids):
             errors.append(f'{label}: {error}')
     if errors:
         raise ConfigurationError('; '.join(errors))
-    # Advisory checks (every project AC covered, criterion length, ACs inside the architecture plan) are not enforced:
-    # the architect skill teaches them and the final integration cycle runs over every project AC.
     ordered, visiting, ancestors = [], set(), {}
 
     def visit(key):
@@ -169,31 +157,58 @@ def validate_plan(document, scope, project_ac_ids):
     return ordered
 
 
-def uncovered_acs(tasks, project_ac_ids):
-    """Project acceptance IDs that no task states, in plan order."""
-    stated = {ac for task in tasks for ac in task['acceptance']}
-    return [ac for ac in project_ac_ids if ac not in stated]
+TASK_FIELDS = ('id', 'title', 'owner', 'dependencies', 'needs', 'description', 'risk', 'preserve', 'visual')
 
 
-def describe_acs(plan_text, acs, limit=600):
-    """The first PLAN.md line that defines each acceptance ID ("AC3: ...", "- **AC3** ...", "| AC3 | ..."), so integration work states what to build."""
-    found = {}
-    for ac in acs:
-        pattern = re.compile(r'^[\s#>*|-]*\**' + re.escape(ac) + r'\b\**\s*[:.|)-]*\s*(.+)$', re.M)
-        match = pattern.search(plan_text or '')
-        if match and match.group(1).strip():
-            found[ac] = match.group(1).strip()[:limit]
-    return found
+def _text(value):
+    """Any JSON value as readable prose (a description may be a string, a list of points or a mapping)."""
+    if isinstance(value, str):
+        return value.strip()
+    if isinstance(value, dict):
+        # Keys that only number the entries (1, 2, or an older plan's AC1, AC2) are not part of the prose.
+        return '; '.join(_text(v) if str(k).isdigit() or re.fullmatch(r'AC[0-9A-Za-z-]*', str(k)) else f'{k}: {_text(v)}' for k, v in value.items() if _text(v))
+    if isinstance(value, (list, tuple)):
+        return '; '.join(t for t in (_text(v) for v in value) if t)
+    return '' if value is None else str(value)
+
+
+def describe_task(task):
+    """A task's description is free text written by the architect for the worker. Whatever extra detail a plan carries (an older plan's
+    ``acceptance`` map, notes, goals) is kept as part of it, never as a separate required structure. Mutates and returns the task."""
+    parts = [_text(task.get('description'))]
+    for key in [k for k in list(task) if k not in TASK_FIELDS]:
+        text = _text(task.pop(key))
+        if text:
+            parts.append(text if key == 'acceptance' else f'{key}: {text}')
+    description = ' '.join(p for p in parts if p)
+    if description:
+        task['description'] = description[:6000]
+    else:
+        task.pop('description', None)
+    return task
+
+
+def task_text(task):
+    """Title and description, for scans and checks that read what a task says."""
+    return (task.get('title') or '') + ': ' + (task.get('description') or '')
 
 
 CODE_SUFFIXES = ('.cs', '.py', '.js', '.mjs', '.ts', '.tsx', '.jsx', '.go', '.rs', '.java', '.kt', '.swift', '.c', '.cc', '.cpp', '.h', '.hpp',
                  '.gd', '.lua', '.shader', '.hlsl', '.asmdef', '.yaml', '.yml', '.sh')
 
 
+ART_SUFFIXES = ('.png', '.jpg', '.jpeg', '.webp', '.tga', '.psd', '.exr', '.bmp', '.gif', '.svg', '.aseprite')
+AUDIO_SUFFIXES = ('.wav', '.ogg', '.mp3', '.flac', '.aif', '.aiff')
+
+
 def _is_code_file(finding):
-    parts = finding.split('|', 4)
-    path = parts[3].strip().split(':', 1)[0].lower() if len(parts) == 5 else ''
-    return path.endswith(CODE_SUFFIXES)
+    return (file_of(finding) or '').lower().endswith(CODE_SUFFIXES)
+
+
+def _asset_owner(finding):
+    """The asset producer that can act on a finding about an asset file, else None."""
+    path = (file_of(finding) or '').lower()
+    return 'artist' if path.endswith(ART_SUFFIXES) else 'sound-designer' if path.endswith(AUDIO_SUFFIXES) else None
 
 
 def declared_domains(value):
@@ -203,14 +218,13 @@ def declared_domains(value):
     return list(value) if isinstance(value, (list, tuple)) else []
 
 
-def route_findings(findings, owner, repair_domains=(), ac_owners=None):
+def route_findings(findings, owner, repair_domains=(), producers=()):
     """Map each repair profile to only the blocking findings it must fix, in repair order.
 
     Routing follows who can act on the finding: an art-reviewer finding about an asset goes to the artist but one about a code file
     goes to the code fixer; every other reviewer's finding goes to the fixer; verifier and gate findings go to the declared repair
-    domains, the owners of the failing acceptance criteria (integration) or the task owner. Only a repair domain that a reader
-    declared explicitly, with no finding of its own, falls back to seeing all findings.
-    ac_owners (final integration) maps an acceptance ID to the owners of the tasks that produced it."""
+    domains, the producer of the asset file a finding names (when that producer is part of the project: ``producers``) or the task
+    owner. Only a repair domain that a reader declared explicitly, with no finding of its own, falls back to seeing all findings."""
     fallback = REPAIR_OWNERS.get(owner, 'fixer')
     routes, unattributed = {}, []
     for domain in repair_domains:
@@ -226,9 +240,8 @@ def route_findings(findings, owner, repair_domains=(), ac_owners=None):
         elif repair_domains:
             unattributed.append(finding)
         else:
-            owners = (ac_owners or {}).get(finding_ac(finding))
-            for profile in ([REPAIR_OWNERS[o] for o in owners] if owners else [fallback]):
-                routes.setdefault(profile, []).append(finding)
+            producer = _asset_owner(finding)
+            routes.setdefault(producer if producer in producers else fallback, []).append(finding)
     for domain in repair_domains:
         routes[{'code': 'fixer', 'art': 'artist', 'audio': 'sound-designer'}[domain]].extend(unattributed)
     if not routes:
@@ -241,22 +254,22 @@ def route_findings(findings, owner, repair_domains=(), ac_owners=None):
     return {p: list(dict.fromkeys(routes[p])) for p in ordered}
 
 
-def repair_profiles(findings, owner, repair_domains=(), ac_owners=None):
+def repair_profiles(findings, owner, repair_domains=(), producers=()):
     """Repair profiles in repair order (see route_findings)."""
-    return list(route_findings(findings, owner, repair_domains, ac_owners))
+    return list(route_findings(findings, owner, repair_domains, producers))
 
 
 # Repair budgets. A product repair answers a genuine defect in the work and consumes the captured repair budget. A repair that answers only
 # a verification-harness failure is an orchestration recovery: it has its own, smaller, bounded budget so that infrastructure trouble
 # can never use up the product budget. Both are recorded on the task so every charge is auditable.
 MAX_ORCHESTRATION_RECOVERIES = 2
-_HARNESS_ONLY = re.compile(r'AC(?:[0-9]+|-GATE): unverified:harness')
+_HARNESS_ONLY = re.compile(r'harness: .*|AC(?:[0-9]+|-GATE): unverified:harness', re.S)   # the second form: gate records from before acceptance criteria were removed
 _VERDICT_MARKER = ('Verifier or release audit failed',)
 
 
 def repair_origin(blocking):
-    """'orchestration' when every blocking item is a harness-unverified criterion (or the verdict marker that follows from it), else 'product'.
-    A failed check, a failed criterion or any reviewer or verifier finding is a product defect."""
+    """'orchestration' when every blocking item is a verification-harness gap (a test or probe hook the project lacks), else 'product'.
+    A failed check or any reviewer or verifier finding is a product defect."""
     meaningful = [item for item in blocking if item not in _VERDICT_MARKER]
     if meaningful and all(_HARNESS_ONLY.fullmatch(item) for item in meaningful):
         return 'orchestration'
@@ -272,9 +285,9 @@ def budget_used(work):
 
 
 # Plan correction: a localized wording, metadata or consistency defect in an approved plan is fixed in place, off the architectural replan
-# budget, and may never change the architecture or the acceptance criteria.
+# budget, and may never change the architecture.
 MAX_PLAN_CORRECTIONS = 2
-_TASK_ARCHITECTURE = ('id', 'title', 'owner', 'dependencies', 'acceptance', 'needs', 'risk')
+_TASK_ARCHITECTURE = ('id', 'title', 'owner', 'dependencies', 'needs', 'risk')
 _HASH_TOKEN = re.compile(r'\b[0-9a-f]{8,64}\b')
 
 

@@ -147,15 +147,15 @@ class Factory:
                         aid = kb.store_attachment_bytes(conn, task.id, name, data, uploaded_by='synthetic-test')
                         artifacts.append(kb.get_attachment(conn, aid).stored_path)
                     if kind == 'prepare':
-                        retain('RETRO.md' if stage['profile'] == 'factory-retro' else 'PLAN-REVIEW.md' if stage['stage_key'] == 'project-plan-review' else 'PLAN.md', b'AC1: Test behavior\n')
+                        retain('RETRO.md' if stage['profile'] == 'factory-retro' else 'PLAN-REVIEW.md' if stage['stage_key'] == 'project-plan-review' else 'PLAN.md', b'Test behavior\n')
                     if stage['profile'] == 'architect':
-                        retain('project-plan.json', json.dumps(dict(tasks=[dict(id='code', title='Native small task', owner='developer', dependencies=[], acceptance={'AC1': 'Test behavior'}, needs=dict(art=False, audio=False, ui=False, ux=False))])).encode())
+                        retain('project-plan.json', json.dumps(dict(tasks=[dict(id='code', title='Native small task', owner='developer', dependencies=[], description='Test behavior', needs=dict(art=False, audio=False, ui=False, ux=False))])).encode())
                     if kind in ('review', 'verify'):
                         retain('report.md', b'Synthetic passing report, not a model evaluation.\n')
                     if kind == 'verify':
                         retain('src-' + manifest + '.tgz', b'synthetic snapshot identity fixture')
                     metadata = dict(contract='factory-worker/v2', workflow_contract='factory-workflow/v1', root=root, stage_key=stage['stage_key'], stage=kind.upper(),
-                                    cycle=stage['cycle'] + 1, verdict=verdict, manifest_sha12=manifest, artifacts=artifacts, ac_ids=['AC1'], ac_results={'AC1': 'pass'},
+                                    cycle=stage['cycle'] + 1, verdict=verdict, manifest_sha12=manifest, artifacts=artifacts,
                                     release_audit='PASS', publish_commands=['git status'], checks_failed=0, findings=[])
                     if stage['profile'] == 'factory-orchestrator':
                         metadata['project_scope'] = dict(art=False, audio=False, ui=False, ux=False)

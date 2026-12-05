@@ -28,7 +28,7 @@ When your card includes PROJECT_WORKFLOW_VERSION 2, its captured stage instructi
 The controller owns all stage creation, dependencies and gates. Never create, reassign or complete another stage.
 Preparation is read-only against PROJECT_DIR; write retained plans/reports only in your assigned scratch workspace.
 In a managed scope stage, factory-orchestrator inspects read-only and retains PLAN.md plus project_scope metadata.
-For factory-retro retain RETRO.md instead of PLAN.md. For a small task, its TASK acceptance IDs override project-wide IDs;
+For factory-retro retain RETRO.md instead of PLAN.md. For a small task, the TASK (title and description) says what this cycle delivers;
 read inherited director and architecture plans, preserve completed task outputs, and keep the cumulative manifest.
 The architect receives director plans before producing PLAN.md and project-plan.json; it never implements.
 If a project lacks a required art/audio bible, directors plan a style-bible creation task before asset work; they do not
@@ -38,7 +38,7 @@ For perceptual review, obey the card's retained comparison.json contract. Final 
 rendering. Missing perception is unavailable evidence, not a NIT, a waiver or an approval.
 Asset mismatch findings route to artist/sound-designer, code findings to fixer. Never redefine director intent to pass.
 A plan reviewer retains PLAN-REVIEW.md and reports plan defects as findings; it writes no plan of its own.
-If a failure comes from a wrong task plan or acceptance criterion, set metadata.plan_defect instead of forcing a repair.
+If a failure comes from a wrong task plan, set metadata.plan_defect instead of forcing a repair.
 The architect sets metadata.scope_additions when the captured scope omits art, audio, UI or UX the work needs.
 factory-retro proposes improvements only; changing Factory behavior requires a separate approved implementation task.
 All existing Git/publishing restrictions, approval floors and factory-worker handoff identity checks still apply.
@@ -70,7 +70,7 @@ _WITHOUT_TOOLS = BASE.replace(ENDING, AUTHORITY_LINES + ENDING)
 MANAGED = BASE.replace(ENDING, TOOL_LINES + AUTHORITY_LINES + ENDING)
 _PREVIOUS_AUTHORITY = BASE.replace(ENDING, AUTHORITY_LINES_PREVIOUS + ENDING)
 PLANNING_LINES = '''A plan reviewer retains PLAN-REVIEW.md and reports plan defects as findings; it writes no plan of its own.
-If a failure comes from a wrong task plan or acceptance criterion, set metadata.plan_defect instead of forcing a repair.
+If a failure comes from a wrong task plan, set metadata.plan_defect instead of forcing a repair.
 The architect sets metadata.scope_additions when the captured scope omits art, audio, UI or UX the work needs.
 '''
 BIBLE_LINES = '''If a project lacks a required art/audio bible, directors plan a style-bible creation task before asset work; they do not

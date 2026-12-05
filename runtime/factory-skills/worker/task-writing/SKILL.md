@@ -1,6 +1,6 @@
 ---
 name: task-writing
-description: How the architect (and directors) write the task graph in project-plan.json and PLAN.md so each task is small, owned, ordered and checkable. Load it before writing or revising a plan. The engine no longer rejects plans for style, so these rules are on you.
+description: How the architect (and directors) write the task graph in project-plan.json and PLAN.md so each task is small, owned, ordered and clear. Load it before writing or revising a plan. The engine no longer rejects plans for style, so these rules are on you.
 ---
 
 # Writing good tasks
@@ -12,14 +12,13 @@ The engine only checks that project-plan.json is well formed: valid ids, owners,
 - Aim for work a single agent finishes in one cycle. Up to 40 tasks is fine; one 3-hour task is not.
 - Titles are short (under 120 characters) and say the outcome, not the activity: "Player jumps 3 tiles with variable height", not "Work on movement".
 
-## Acceptance criteria
-- Each key is AC1, AC2, ... and each value is something a verifier can check by running, reading a file or looking at a render. Name the file, command, value or screen.
-- Keep each criterion to a sentence or two. Put the long detail in PLAN.md under a heading and cite it ("see PLAN.md, Enemy AI").
-- Never write a criterion that depends on a tool you have not confirmed exists. If a check needs a script or linter, check it can express your wording first (for example, its rule-id format). When unsure, describe the observable outcome and not the tool's output.
-- Do not loosen a criterion just so work passes, and do not change director intent.
+## Describe the outcome, not a checklist
+- The optional "description" says what the task delivers and anything its worker must know (files, values, screens, the director plan section to follow). Write it for the worker; there is no required structure and no numbering.
+- How the work is checked is for the worker and the verifier to choose from the outcome. Say what "working" looks like when it is not obvious, not which tests to write.
+- Do not depend on a tool you have not confirmed exists. Do not loosen what a task must deliver just so work passes, and do not change director intent.
 
 ## Coverage
-- Every project AC in PLAN.md should be stated by at least one task, using the same AC id. No reviewer checks the plan before tasks start, so this is on you. An AC no task states is recorded and becomes explicit work in the final integration task, which is late and costly: cover every AC yourself before you finish.
+- Together the tasks deliver everything the request asks for. No reviewer checks the plan before tasks start, so this is on you. The final integration task assembles the whole product and checks it against the request; it is not the place for work no task planned.
 
 ## Asset sizes and placement
 - State an asset's world size and its placement or scale reference when the plan or the approved reference gives them (for example "drawn for 1.7 x 1.7 world units", "centre about 0.30, 0.49 of the frame", "figure 4.08 units"). That lets the artist derive a sensible size.
@@ -35,10 +34,10 @@ The engine only checks that project-plan.json is well formed: valid ids, owners,
 - In PLAN.md's include list, mark each path a later task will create with `?` (for example `?Assets/Art/Room01/`) and any path that must already exist with `!`. Unmarked paths that do not exist yet are deferred until they are delivered; the final integration requires every listed path to exist.
 
 ## Approved references
-- Every approved requirement id (V1, V2, ...) appears in the "visual" list of a task whose own acceptance text names that id. Never write a criterion that defers or weakens something an approved reference shows.
+- Every approved requirement id (V1, V2, ...) appears in the "visual" list of the task that delivers it. Never write a task that defers or weakens something an approved reference shows.
 
 ## Before you finish
-1. Each task: one owner, one outcome, 1-3 sentences of acceptance, every criterion checkable.
-2. Every PLAN.md AC appears in some task.
+1. Each task: one owner, one outcome, clear enough for a stranger to build.
+2. Together the tasks deliver the whole request.
 3. Dependencies match what each task reads or builds on.
 4. On a revision, tasks listed in PROJECT_CONTEXT.completed_tasks are unchanged, and every file is rewritten in full.

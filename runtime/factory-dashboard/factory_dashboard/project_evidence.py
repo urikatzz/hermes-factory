@@ -3,6 +3,7 @@ import hashlib
 import json
 from pathlib import Path
 import re
+from .findings import is_blocking
 from .model_policy import ConfigurationError
 from . import project_references
 
@@ -105,10 +106,9 @@ def validate_comparison(profile, result, plans, integration, approved=False):
     if record['outcome'] == 'fail' and not result.metadata.get('findings'):
         raise ConfigurationError('Failed comparison requires actionable findings')
     if record['outcome'] == 'fail':
-        blocking = [f for f in result.metadata['findings'] if f.split('|', 4)[1] in ('BLOCKER', 'HIGH')
-                    or (f.split('|', 4)[1] == 'MEDIUM' and f.split('|', 4)[2] != '-')]
-        if not blocking or result.metadata['verdict'] != 'CHANGES_REQUIRED':
-            raise ConfigurationError('A director mismatch requires a blocking finding and CHANGES_REQUIRED')
+        # The reviewer's CHANGES_REQUIRED makes the mismatch block at the gate whatever severity its findings carry.
+        if result.metadata['verdict'] != 'CHANGES_REQUIRED':
+            raise ConfigurationError('A director mismatch requires the verdict CHANGES_REQUIRED')
     if record['outcome'] == 'pass' and result.metadata['verdict'] != 'NO_BLOCKING_FINDINGS':
         raise ConfigurationError('Comparison and reviewer verdict disagree')
     return record
@@ -162,7 +162,7 @@ def validate_scene_similarity(result, references, required=()):
               and all(diffs[i]['impact'] >= diffs[i + 1]['impact'] for i in range(len(diffs) - 1)))
         if not ok or (status == 'fail' and (not isinstance(record['diagnosis'], str) or len(record['diagnosis'].strip()) < 20)):
             raise ConfigurationError('A failing scene score needs a ranked list of differences and a diagnosis')
-        blocking = [f for f in result.metadata.get('findings', []) if f.split('|', 4)[1] in ('BLOCKER', 'HIGH')]
+        blocking = [f for f in result.metadata.get('findings', []) if is_blocking(f)]
         if not blocking or result.metadata['verdict'] != 'CHANGES_REQUIRED':
             raise ConfigurationError('A scene score below 80, or a scene that still misses required elements (' + ', '.join(incomplete) + '), requires a blocking finding and CHANGES_REQUIRED')
     return record, render, incomplete

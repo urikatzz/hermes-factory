@@ -18,7 +18,7 @@ from factory_dashboard.workflow_templates import _preset
 
 def incident(**overrides):
     return {**dict(command='rm -rf scratch', reason='safety_guard', required=False, resolved=True,
-                   alternative='fw.py clean', affected_criteria=[]), **overrides}
+                   alternative='fw.py clean'), **overrides}
 
 
 class ToolBlockerTests(unittest.TestCase):
@@ -31,69 +31,74 @@ class ToolBlockerTests(unittest.TestCase):
         self.assertEqual(tool_blockers(data), [])
 
     def test_required_tool_unavailable_without_alternative_blocks(self):
-        data = dict(tool_incidents=[incident(command='unity', required=True, resolved=False, alternative='', affected_criteria=['AC2'])])
+        data = dict(tool_incidents=[incident(command='unity', required=True, resolved=False, alternative='', affects='EditMode tests')])
         self.assertEqual(len(tool_blockers(data)), 1)
         self.assertIn('unity', tool_blockers(data)[0])
 
-    def test_optional_tool_that_threatens_a_criterion_still_blocks_when_unresolved(self):
-        data = dict(tool_incidents=[incident(required=False, resolved=False, alternative='', affected_criteria=['AC1'])])
-        self.assertEqual(len(tool_blockers(data)), 1)
+    def test_optional_unresolved_tool_does_not_block(self):
+        # Only a required tool blocks; what an optional one affects is recorded, not a gate.
+        data = dict(tool_incidents=[incident(required=False, resolved=False, alternative='', affects='a nicer screenshot')])
+        self.assertEqual(tool_blockers(data), [])
+
+    def test_an_older_incident_naming_affected_criteria_reads_as_what_it_affects(self):
+        data = dict(tool_incidents=[incident(required=True, resolved=False, alternative='', affected_criteria=['AC1'])])
+        self.assertIsNone(validate_tool_incidents(data))
+        self.assertIn('AC1', tool_blockers(data)[0])
 
     def test_legacy_blocked_tools_without_incidents_still_block(self):
-        self.assertEqual(len(tool_blockers(dict(blocked_tools=[dict(cmd='blender', block='missing', needed_for='AC1', attempts=1)]))), 1)
+        self.assertEqual(len(tool_blockers(dict(blocked_tools=[dict(cmd='blender', block='missing', needed_for='build', attempts=1)]))), 1)
         self.assertEqual(tool_blockers(dict(blocked_tools=[])), [])
         self.assertEqual(tool_blockers({}), [])
 
     def test_structured_incidents_account_for_legacy_blocked_tools(self):
         data = dict(blocked_tools=[dict(cmd='rm -rf scratch', block='guard', needed_for='none', attempts=1)], tool_incidents=[incident()])
-        self.assertIsNone(validate_tool_incidents(data, {'AC1'}))
+        self.assertIsNone(validate_tool_incidents(data))
         self.assertEqual(tool_blockers(data), [])
 
     def test_a_paraphrased_command_still_matches_its_incident(self):
-        data = dict(blocked_tools=[dict(cmd='python3 art_similarity.py lint/lint.json --out similarity.json', needed_for='AC1')],
+        data = dict(blocked_tools=[dict(cmd='python3 art_similarity.py lint/lint.json --out similarity.json', needed_for='build')],
                     tool_incidents=[incident(command='art_similarity.py lint/lint.json --out similarity.json', required=True, resolved=False,
                                              alternative='', affected_criteria=['AC1'])])
-        self.assertIsNone(validate_tool_incidents(data, {'AC1'}))
+        self.assertIsNone(validate_tool_incidents(data))
         self.assertEqual(len(tool_blockers(data)), 1)
 
     def test_blocked_tool_missing_from_incidents_is_malformed_not_ignored(self):
-        data = dict(blocked_tools=[dict(cmd='unity', block='missing', needed_for='AC2', attempts=1)], tool_incidents=[incident()])
-        self.assertIn('not accounted', validate_tool_incidents(data, {'AC1'}))
+        data = dict(blocked_tools=[dict(cmd='unity', block='missing', needed_for='tests', attempts=1)], tool_incidents=[incident()])
+        self.assertIn('not accounted', validate_tool_incidents(data))
 
 
 class ValidationTests(unittest.TestCase):
     def check(self, **overrides):
-        return validate_tool_incidents(dict(tool_incidents=[incident(**overrides)]), {'AC1', 'AC2'})
+        return validate_tool_incidents(dict(tool_incidents=[incident(**overrides)]))
 
     def test_well_formed_incident_is_valid(self):
         self.assertIsNone(self.check())
-        self.assertIsNone(validate_tool_incidents({}, {'AC1'}))
-        self.assertIsNone(validate_tool_incidents(dict(tool_incidents=[]), {'AC1'}))
+        self.assertIsNone(validate_tool_incidents({}))
+        self.assertIsNone(validate_tool_incidents(dict(tool_incidents=[])))
 
     def test_malformed_incidents_are_rejected(self):
         for bad in (dict(command=''), dict(command=7), dict(reason=''), dict(required='yes'), dict(resolved=1),
-                    dict(alternative=None), dict(affected_criteria='AC1'), dict(affected_criteria=['nope']),
-                    dict(affected_criteria=['AC9']), dict(resolved=True, alternative='')):
+                    dict(alternative=None), dict(resolved=True, alternative='')):
             with self.subTest(bad=bad):
                 self.assertIsNotNone(self.check(**bad))
 
     def test_missing_fields_and_wrong_container_are_rejected(self):
-        self.assertIsNotNone(validate_tool_incidents(dict(tool_incidents={'command': 'x'}), {'AC1'}))
-        self.assertIsNotNone(validate_tool_incidents(dict(tool_incidents=['rm']), {'AC1'}))
-        self.assertIsNotNone(validate_tool_incidents(dict(tool_incidents=[{'command': 'x'}]), {'AC1'}))
-        self.assertIsNotNone(validate_tool_incidents(dict(blocked_tools='oops', tool_incidents=[]), {'AC1'}))
+        self.assertIsNotNone(validate_tool_incidents(dict(tool_incidents={'command': 'x'})))
+        self.assertIsNotNone(validate_tool_incidents(dict(tool_incidents=['rm'])))
+        self.assertIsNotNone(validate_tool_incidents(dict(tool_incidents=[{'command': 'x'}])))
+        self.assertIsNotNone(validate_tool_incidents(dict(blocked_tools='oops', tool_incidents=[])))
         # Without structured incidents the legacy meaning is unchanged: valid evidence that still blocks.
-        self.assertIsNone(validate_tool_incidents(dict(blocked_tools='oops'), {'AC1'}))
+        self.assertIsNone(validate_tool_incidents(dict(blocked_tools='oops')))
         self.assertEqual(len(tool_blockers(dict(blocked_tools='oops'))), 1)
 
 
 def result(kind='verify', **metadata):
     base = dict(verdict='PASS' if kind == 'verify' else 'NO_BLOCKING_FINDINGS', manifest_sha12='abcdef123456', source_profile='verifier',
-                ac_ids=['AC1'], ac_results={'AC1': 'pass'}, release_audit='PASS', findings=[], failed_checks=[], checks_failed=0)
+                release_audit='PASS', findings=[], failed_checks=[], checks_failed=0)
     return StageResult(True, '', kind, 1, {**base, **metadata})
 
 
-WRITER = result('implement', verdict='DONE', ac_ids=['AC1'])
+WRITER = result('implement', verdict='DONE')
 
 
 class GateTests(unittest.TestCase):
@@ -104,13 +109,13 @@ class GateTests(unittest.TestCase):
         self.assertEqual(self.decide(tool_incidents=[incident()], blocked_tools=[dict(cmd='rm -rf scratch')]), 'pass')
 
     def test_unresolved_required_tool_needs_a_human(self):
-        self.assertEqual(self.decide(tool_incidents=[incident(required=True, resolved=False, alternative='', affected_criteria=['AC1'])]), 'human_review')
+        self.assertEqual(self.decide(tool_incidents=[incident(required=True, resolved=False, alternative='', affects='the build')]), 'human_review')
 
-    def test_failed_acceptance_criterion_fails_verification_even_with_resolved_incidents(self):
-        self.assertEqual(self.decide(verdict='FAIL', ac_results={'AC1': 'fail'}, tool_incidents=[incident()]), 'repair')
+    def test_failed_verification_needs_repair_even_with_resolved_incidents(self):
+        self.assertEqual(self.decide(verdict='FAIL', findings=['F1|HIGH|src/game.py|score never increases'], tool_incidents=[incident()]), 'repair')
 
     def test_legacy_blocked_tools_still_escalate(self):
-        self.assertEqual(self.decide(blocked_tools=[dict(cmd='blender', needed_for='AC1')]), 'human_review')
+        self.assertEqual(self.decide(blocked_tools=[dict(cmd='blender', needed_for='build')]), 'human_review')
 
 
 class HandoffTests(unittest.TestCase):

@@ -42,7 +42,7 @@ class HermesIntake:
         if payload['project'] not in {p['id'] for p in self.list_projects()}:raise ConfigurationError('Project unavailable')
         envelope = {
             'PROJECT': payload['project'], 'TYPE': payload['type'],
-            'ACCEPTANCE': payload['acceptance'], 'REQUEST': payload['prompt'],
+            'REQUEST': payload['prompt'],
         }
         version = 'v2'
         if payload.get('workflow_id'):

@@ -4,7 +4,7 @@ Status: wired into the Factory controller (opt-in, see section 6), with a workin
 
 ## Goal
 
-Every Unity game the Factory builds can be play-tested by an agent: deterministic checks against the GDD's acceptance criteria, a live smoke run, and optional goal-driven exploration. Failures become review findings with reproducible evidence that the Factory repair loop fixes.
+Every Unity game the Factory builds can be play-tested by an agent: deterministic checks of what the GDD says the game must do, a live smoke run, and optional goal-driven exploration. Failures become review findings with reproducible evidence that the Factory repair loop fixes.
 
 ## 1. QAHook package (added to every game)
 

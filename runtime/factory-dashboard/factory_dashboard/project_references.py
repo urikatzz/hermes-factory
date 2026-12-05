@@ -11,6 +11,7 @@ import re
 import sqlite3
 from urllib.parse import quote
 
+from .findings import is_blocking
 from .model_policy import ConfigurationError
 
 AUTHORITY_ORDER = ('human-approved decisions and references', 'GDD', 'style bible and architecture', 'implementation plan', 'implementation and tests')
@@ -402,7 +403,7 @@ def find_contradictions(references, documents, visual_documents=None):
 def traceability_errors(references, tasks, bible_contradictions=()):
     """Every problem of requirement traceability at once (a plan fixed one error per round would exhaust its retries).
 
-    Every undeferred approved requirement is carried by a task whose acceptance cites its id; known ids only; and a style bible that contradicts a
+    Every undeferred approved requirement is carried by a task (its "visual" list); known ids only; and a style bible that contradicts a
     requirement must be amended by an artist task that carries that requirement."""
     required = {r['id'] for r in required_requirements(references)}
     known = {q['id'] for r in references for q in r['requirements']}
@@ -415,22 +416,18 @@ def traceability_errors(references, tasks, bible_contradictions=()):
         unknown = [i for i in ids if i not in known]
         if unknown:
             errors.append('Task ' + task['id'] + ' cites unknown visual requirement(s): ' + ', '.join(unknown))
-        text = ' '.join(task['acceptance'].values())
-        silent = [i for i in ids if i in known and not re.search(r'\b' + re.escape(i) + r'\b', text)]
-        if silent:
-            errors.append('Task ' + task['id'] + ' lists ' + ', '.join(silent) + ' in "visual" but no acceptance criterion states it (write each id, for example "' + silent[0] + '", into that task\'s acceptance text)')
         carried.update(i for i in ids if i in known)
     missing = sorted(required - carried)
     if missing:
-        errors.append('Approved visual requirement(s) are not traced into any task acceptance: ' + ', '.join(missing)
-                      + '. Declare each in a task "visual" list and state it in that task\'s acceptance, or ask a human for an explicit deferral.')
+        errors.append('Approved visual requirement(s) are not carried by any task: ' + ', '.join(missing)
+                      + '. Declare each in the "visual" list of the task that delivers it, or ask a human for an explicit deferral.')
     for item in bible_contradictions:
-        amended = any(t.get('owner') == 'artist' and item['requirement'] in t.get('visual', []) and item['document'] in ' '.join(t['acceptance'].values())
+        amended = any(t.get('owner') == 'artist' and item['requirement'] in t.get('visual', []) and item['document'] in json.dumps({k: v for k, v in t.items() if k not in ('id', 'owner', 'needs', 'visual')})
                       for t in tasks)
         if not amended:
             errors.append('The existing ' + item['document'] + ' contradicts approved requirement ' + item['requirement']
                           + ' (line ' + str(item['line']) + ': ' + item['text'] + '). Plan an artist task that amends it, lists '
-                          + item['requirement'] + ' in "visual" and names ' + item['document'] + ' in its acceptance.')
+                          + item['requirement'] + ' in "visual" and names ' + item['document'] + ' in its title or description.')
     return errors
 
 
@@ -662,9 +659,9 @@ def validate_role_findings(record, references, kind, tasks=(), screenshots=(), f
             if entry.get('verdict') not in ROLE_VERDICTS[kind]:
                 raise ConfigurationError('The ' + kind + ' finding for ' + identifier + ' needs "verdict": ' + '|'.join(ROLE_VERDICTS[kind]))
             if entry['verdict'] in ('weakened', 'missing', 'differs'):
-                blocking = [f for f in findings if identifier in f and f.split('|', 4)[1] in ('BLOCKER', 'HIGH')]
+                blocking = [f for f in findings if identifier in f and is_blocking(f)]
                 if not blocking or (kind == 'render_check' and verdict != 'CHANGES_REQUIRED'):
-                    raise ConfigurationError('A ' + entry['verdict'] + ' ' + identifier + ' needs a BLOCKER/HIGH finding whose text contains the id "' + identifier + '" (write it in the finding itself, e.g. "AC3|scene|' + identifier + ': ...")' + (' and the verdict CHANGES_REQUIRED' if kind == 'render_check' else ''))
+                    raise ConfigurationError('A ' + entry['verdict'] + ' ' + identifier + ' needs a BLOCKER/HIGH finding whose text contains the id "' + identifier + '" (write it in the finding itself, e.g. "F1|HIGH|scene.png|' + identifier + ': ...")' + (' and the verdict CHANGES_REQUIRED' if kind == 'render_check' else ''))
         seen[identifier] = entry
     missing = sorted(set(required) - set(seen))
     if missing:

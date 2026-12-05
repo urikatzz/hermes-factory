@@ -38,8 +38,8 @@ const FactoryTaskForms=(()=>{
  async function openNewTask(context){
   const m=modal(context,'New Factory task');
   m.dialog.append(el('p','Submit to the existing Factory queue. The scheduler may start it automatically when capacity is available. All profile settings are frozen on submission.','muted'));
-  const title=field(m.dialog,'Title'),project=field(m.dialog,'Project','select'),type=field(m.dialog,'Type','select'),prompt=field(m.dialog,'Task prompt','textarea'),acceptance=field(m.dialog,'Acceptance criteria','textarea');
-  title.maxLength=200;prompt.rows=7;acceptance.rows=3;
+  const title=field(m.dialog,'Title'),project=field(m.dialog,'Project','select'),type=field(m.dialog,'Type','select'),prompt=field(m.dialog,'Task prompt','textarea');
+  title.maxLength=200;prompt.rows=7;
   options(type,['feature','bug','chore','art','audio'].map(v=>[v,v]));
   const review=el('pre',null,'settings-review');m.dialog.append(review);
   let identity=crypto.randomUUID();let defaults,prepared=null,accepted=false,workflowData,workflowSelection;
@@ -47,8 +47,8 @@ const FactoryTaskForms=(()=>{
   const workflowNote=el('pre',null,'settings-review');if(workflow)m.dialog.append(workflowNote);
   function showWorkflow(){if(!workflowSelection)return;workflow.value=workflowSelection.value().workflow_id;workflowNote.textContent=FactoryWorkflowForms.summaryText(workflowSelection.definition())+(workflowSelection.mismatch()?'\nThis workflow differs from the selected task type.':'');}
   if(workflow){workflow.onchange=()=>{workflowSelection.choose(workflow.value);showWorkflow();};type.onchange=()=>{workflowSelection.changeType(type.value);showWorkflow();};}
-  const inputs=[title,project,type,prompt,acceptance,...(workflow?[workflow]:[])];
-  function payload(){return {submission_id:identity,defaults_revision:defaults.revision,title:title.value,project:project.value,type:type.value,prompt:prompt.value,acceptance:acceptance.value,...(workflowSelection?workflowSelection.value():{})};}
+  const inputs=[title,project,type,prompt,...(workflow?[workflow]:[])];
+  function payload(){return {submission_id:identity,defaults_revision:defaults.revision,title:title.value,project:project.value,type:type.value,prompt:prompt.value,...(workflowSelection?workflowSelection.value():{})};}
   function showSettings(data){review.textContent=Object.entries(data.roles).map(([role,v])=>`${role}: ${v.provider} / ${v.model} · ${v.effort}`).join('\n');}
   async function success(result){accepted=true;submit.disabled=true;inputs.forEach(i=>i.disabled=true);m.feedback.textContent=`Accepted into Factory queue · ${result.ticket_id||result.root_id}.`;context.onSubmitted(result);}
   const submit=button('Submit to Factory queue',async()=>{

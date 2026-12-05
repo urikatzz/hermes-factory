@@ -165,8 +165,7 @@ for t in tickets:
                 continue  # plain folder (no git root with a commit): one root at a time
             hdr += ["PROJECT_MODE: existing", "PROJECT_DIR: " + path, "ISOLATION: dir"]
             dirs_busy.add(path)
-    body = "\n".join(hdr + ["SLUG: " + slug, "USER_ACCEPTANCE: " + (f.get("ACCEPTANCE") or "none"),
-                            "REQUEST:", f["REQUEST"], ""])
+    body = "\n".join(hdr + ["SLUG: " + slug, "REQUEST:", f["REQUEST"], ""])
     say("ticket %s -> root (%s%s)" % (t["id"], next(h for h in hdr if h.startswith("ISOLATION")), " " + alias if kind != "new" and alias else ""))
     if not args.dry_run:
         target = args.board

@@ -84,7 +84,7 @@ class OperativeRuleTests(AdjudicationFlow):
         self.approve()
         bad = self.visual_task(acceptance={'AC1': 'V1 V2: ' + FLAGGED})
         self.architect([bad], inspection_top=dict(scan_explanations=[dict(quote=QUOTE, requirement_id='V1', explanation=EXPLANATION)]))
-        self.assertIn('Task acceptance contradicts', self.rejection('architect')[1]['previous_handoff_rejected']['reason'])
+        self.assertIn('Task text contradicts', self.rejection('architect')[1]['previous_handoff_rejected']['reason'])
 
     def test_the_verbatim_original_style_bible_cannot_be_explained_away(self):
         (self.project / 'art/style').mkdir(parents=True)
@@ -158,7 +158,10 @@ class HandoffGrantTests(AdjudicationFlow):
         self.approve()
         for _ in range(3):
             self.finish(self.only('architect'), 'V1 V2 carried.', inspected=False)
+            if self.document().get('terminal'):
+                break   # the same rejection twice stops at once: re-running it unchanged would not help
         self.assertEqual(self.terminal()['phase'], 'human_review')
+        self.assertIn('Repeated rejection', self.terminal()['reason'])
         while self.board.ready():
             self.board.complete(self.board.ready()[0])
             self.tick()
@@ -169,7 +172,7 @@ class HandoffGrantTests(AdjudicationFlow):
         self.approve()
         self.finish(self.only('architect'), 'V1 V2 carried.', inspected=False)
         instruction = self.rejection('architect')[1]['previous_handoff_rejected']['instruction']
-        self.assertIn('VERDICT=<verdict> STAGE=<the same value as metadata.stage>', instruction)
+        self.assertNotIn('VERDICT=<verdict>', instruction)   # the summary is prose; metadata is the record
         self.assertIn('never list paths from the rejected task or from any cache or scratch folder', instruction)
 
     def test_exhausted_retries_stop_for_human_review_and_plain_recovery_cannot_continue(self):
@@ -210,17 +213,18 @@ class AllErrorsAtOnceTests(AdjudicationFlow):
         self.explained_director()
         self.approve()
         bad = self.visual_task(id='t_bible')  # underscore id, V1/V2 listed ...
-        outside = self.visual_task(id='other', acceptance={'AC9': 'Looks right'})  # ... another task with an AC outside the plan and V1/V2 never stated
+        outside = self.visual_task(id='other', visual=['V1', 'V9'])  # ... another task citing a requirement that does not exist
         self.architect([bad, outside])
         stage, context = self.rejection('architect')
         reason = context['previous_handoff_rejected']['reason']
         self.assertEqual(stage['evidence_retry'], 1)
-        for part in ('Invalid or duplicate task ID', 'lists V1, V2 in "visual" but no acceptance criterion states it'):
+        for part in ('Invalid or duplicate task ID', 'cites unknown visual requirement(s): V9'):
             self.assertIn(part, reason)
         self.assertEqual(self.document()['plan_validation_retries'], {'0': 1})  # one round, not one per error
         schema = context['previous_handoff_rejected']['required_schema']
         self.assertIn('lowercase letters, digits and hyphens only', schema)
-        self.assertIn('must also be written (for example "V2") in that same task', schema)
+        self.assertIn('must be listed in the "visual" list of at least one task', schema)
+        self.assertNotIn('acceptance', schema)
 
 
 if __name__ == '__main__':

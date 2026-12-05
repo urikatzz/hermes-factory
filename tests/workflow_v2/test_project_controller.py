@@ -224,15 +224,17 @@ class ProjectControllerTests(unittest.TestCase):
 
     def test_stale_verifier_manifest_never_launches_review(self):
         self.plan();self.board.complete(self.only('developer'));self.tick()
-        for _ in range(3):  # the original handoff and its two bounded retries all carry the stale manifest
+        for _ in range(3):  # the original handoff and its retries all carry the stale manifest
             self.board.complete(self.only('verifier'),manifest_sha12='111111111111')
             self.tick()
+            if 'terminal' in self.project():
+                break
         self.no_retro()
         self.assertFalse(self.conn.execute("SELECT 1 FROM factory_workflow_stages WHERE kind='review'").fetchone())
 
     def fail_first_task(self):
         self.board.complete(self.only('developer'));self.tick()
-        self.board.complete(self.only('verifier'),verdict='FAIL',ac_results={'AC1':'fail'});self.tick()
+        self.board.complete(self.only('verifier'),verdict='FAIL',findings=['F1|HIGH|code.py|the score never updates']);self.tick()
 
     def test_the_repair_limit_stops_for_a_human_and_never_goes_back_to_the_architect(self):
         self.definition['max_repairs']=0
@@ -242,7 +244,7 @@ class ProjectControllerTests(unittest.TestCase):
         terminal=self.project()['terminal']
         self.assertEqual(terminal['phase'],'human_review')
         self.assertIn('Repair limit reached for task code',terminal['reason'])
-        self.assertIn('AC1: fail',terminal['reason'])
+        self.assertIn('the score never updates',terminal['reason'])
         self.assertIn('extra_repairs',terminal['reason']); self.assertIn('model_overrides',terminal['reason'])
         self.assertFalse([r for r in self.board.ready() if r['profile']=='architect'])
         self.no_retro()
@@ -304,7 +306,7 @@ class ProjectControllerTests(unittest.TestCase):
         body = self.board.cards[stage['task_id']]['body']
         rejection = json.JSONDecoder().raw_decode(body.rsplit('\nPROJECT_CONTEXT ', 1)[1])[0]['previous_handoff_rejected']
         self.assertIn('Invalid task owner', rejection['reason'])
-        self.assertIn('numbered acceptance criteria', rejection['required_schema'])
+        self.assertNotIn('acceptance', rejection['required_schema'])
         self.assertEqual((rejection['attempt'], rejection['max_attempts']), (1, 2))
         self.assertEqual(self.project().get('replans', 0), 0)
         self.architect()
@@ -320,17 +322,24 @@ class ProjectControllerTests(unittest.TestCase):
 
     def test_structural_correction_is_bounded_then_stops_for_a_human_and_never_replans(self):
         self.start_planning()
-        for _ in range(3):  # the original plan and its two corrections are all invalid
-            self.architect(tasks=self.BAD_PLAN)
+        self.architect(tasks=self.BAD_PLAN)
+        self.architect(tasks=self.BAD_PLAN)   # the same plan with the same error: telling it again would not help
+        self.assertEqual(self.project()['terminal']['phase'], 'human_review')
+        self.assertIn('Repeated rejection', self.project()['terminal']['reason'])
+        self.assertEqual(self.project().get('replans', 0), 0)
+        self.assertEqual([e['kind'] for e in self.project()['orchestration_log']], ['plan_validation_retry', 'repeated_rejection'])
+
+    def test_different_structural_errors_are_corrected_up_to_the_bound(self):
+        self.start_planning()
+        for task in ({**CODE, 'owner': 'nobody'}, {**CODE, 'title': ''}, {**CODE, 'id': 'Bad_Id'}):
+            self.architect(tasks=[task])
         self.assertEqual(self.project()['terminal']['phase'], 'human_review')
         self.assertIn('still failed validation after 2 corrections', self.project()['terminal']['reason'])
-        self.assertEqual(self.project().get('replans', 0), 0)
-        self.assertEqual([e['kind'] for e in self.project()['orchestration_log']], ['plan_validation_retry', 'plan_validation_retry'])
 
     def test_structural_corrections_leave_the_whole_architectural_replan_budget_intact(self):
         self.start_planning()
-        for _ in range(2):
-            self.architect(tasks=self.BAD_PLAN)
+        for task in ({**CODE, 'owner': 'nobody'}, {**CODE, 'title': ''}):
+            self.architect(tasks=[task])
         for _ in range(3):  # then valid plans that the plan review rejects: both architectural replans are still available
             self.architect()
             self.board.complete(self.only('code-reviewer'), findings=['F1|BLOCKER|-|code|Request requirement is missing']); self.tick()
@@ -368,7 +377,7 @@ class ProjectControllerTests(unittest.TestCase):
 
     def test_reevaluate_never_retries_a_planning_stage(self):
         self.start_planning()
-        for _ in range(3):
+        for _ in range(2):
             self.architect(tasks=self.BAD_PLAN)
         self.no_retro(); self.tick()
         architects = lambda: self.conn.execute("SELECT COUNT(*) FROM factory_workflow_stages WHERE profile='architect'").fetchone()[0]
@@ -507,23 +516,24 @@ class ProjectControllerTests(unittest.TestCase):
             self.tick()
         self.only('factory-retro')
 
-    def test_integration_failure_routes_to_the_owner_of_the_failing_criterion(self):
-        code=dict(CODE,id='code',acceptance={'AC2':'Integrated'},needs={**NEEDS,'art':True},dependencies=['sprites'])
+    def test_integration_failure_routes_to_the_producer_of_the_file_it_names(self):
+        code=dict(CODE,id='code',needs={**NEEDS,'art':True},dependencies=['sprites'])
         self.tick()
         self.board.complete(self.only('factory-orchestrator'),project_scope={**NEEDS,'art':True});self.tick()
         self.board.complete(self.only('art-director'));self.tick()
         self.approve()
-        self.architect([SPRITES,code],ac_ids=['AC1','AC2'])
+        self.architect([SPRITES,code])
         self.board.complete(self.only('code-reviewer'));self.tick()
-        for writer,ac in (('artist','AC1'),('developer','AC2')):
-            self.board.complete(self.only(writer),ac_ids=[ac]);self.tick()
-            self.board.complete(self.only('verifier'),ac_results={ac:'pass'});self.tick()
+        for writer in ('artist','developer'):
+            self.board.complete(self.only(writer));self.tick()
+            self.board.complete(self.only('verifier'));self.tick()
             for row in self.board.ready():self.complete_review(row)
             self.tick()
-        self.board.complete(self.only('developer'),ac_ids=['AC1','AC2']);self.tick()
-        self.board.complete(self.only('verifier'),verdict='FAIL',ac_results={'AC1':'fail','AC2':'pass'});self.tick()
+        self.board.complete(self.only('developer'));self.tick()
+        self.board.complete(self.only('verifier'),verdict='FAIL',findings=['F1|HIGH|Assets/Art/sprite.png|cropped at the right edge']);self.tick()
         stage=self.only('artist')
-        self.assertIn('"repair_attribution": {"AC1": ["sprites"]}',self.board.cards[stage['task_id']]['body'])
+        self.assertIn('cropped at the right edge',self.board.cards[stage['task_id']]['body'])
+        self.assertNotIn('repair_attribution',self.board.cards[stage['task_id']]['body'])
 
     def complete_review(self,row,mode='rendered_in_engine'):
         if row['profile']!='art-reviewer':
@@ -615,14 +625,17 @@ class ProjectControllerTests(unittest.TestCase):
         self.plan();self.board.complete(self.only('developer'));self.tick()
         for _ in range(3):
             self.board.complete(self.only('verifier'),**self.BAD_INCIDENT);self.tick()
+            if 'terminal' in self.project():
+                break   # an identical rejection twice stops at once
         return self.project()
 
-    def test_malformed_incident_evidence_is_retried_twice_then_stops_for_human_review(self):
+    def test_malformed_incident_evidence_repeated_unchanged_stops_for_human_review(self):
         project=self.malformed_until_stopped()
         self.assertEqual(project['terminal']['phase'],'human_review')
         self.assertIn('tool incident',project['terminal']['reason'])
         self.assertFalse([r for r in self.board.ready() if r['kind']=='review'])
-        self.assertEqual(project['handoff_retries'],{'task-code-verify:0':2})
+        self.assertEqual(project['handoff_retries'],{'task-code-verify:0':2})   # the budget counts as spent
+        self.assertIn('Repeated rejection',project['terminal']['reason'])
 
     def test_a_malformed_handoff_retries_only_that_stage_with_exact_errors_and_valid_parts(self):
         self.plan();self.board.complete(self.only('developer'));self.tick()
@@ -847,28 +860,10 @@ class ProjectControllerTests(unittest.TestCase):
         self.board.complete(self.only('code-reviewer')); self.tick()
         self.board.complete(self.only('developer'), ac_ids=['AC1', 'AC2']); self.tick()
 
-    def test_a_verifier_listing_other_tasks_criteria_is_judged_only_on_this_tasks_criteria(self):
-        self.two_task_plan()
-        self.board.complete(self.only('verifier'), ac_ids=['AC1', 'AC2', 'AC3'],
-                            ac_results={'AC1': 'pass', 'AC2': 'pass', 'AC3': 'unverified:environment'}); self.tick()
-        self.assertNotIn('terminal', self.project())
-        self.assertEqual([r['profile'] for r in self.board.ready()], ['code-reviewer', 'security-reviewer'])
-
     def test_this_tasks_own_unverified_environment_criterion_still_blocks_and_a_missing_one_still_fails(self):
         self.two_task_plan()
         self.board.complete(self.only('verifier'), ac_results={'AC1': 'pass', 'AC2': 'unverified:environment', 'AC3': 'pass'}); self.tick()
         self.assertEqual(self.project()['terminal']['phase'], 'blocked')
-
-    def test_a_verifier_that_omits_one_of_this_tasks_criteria_is_not_accepted(self):
-        self.two_task_plan()
-        self.board.complete(self.only('verifier'), ac_results={'AC1': 'pass', 'AC3': 'pass'}); self.tick()
-        self.assertEqual(self.project()['terminal']['phase'], 'human_review')
-        self.assertIn('coverage', self.project()['terminal']['reason'])
-
-    def test_repair_writer_naming_an_unknown_ac_or_none_of_the_tasks_is_still_rejected(self):
-        self.failed_then_repaired(['AC1', 'AC9'])
-        self.assertEqual(self.project()['terminal']['phase'], 'human_review')
-        self.assertIn('Writer acceptance differs', self.project()['terminal']['reason'])
 
     def test_reevaluate_rejudges_existing_evidence_without_repeating_any_stage(self):
         self.malformed_until_stopped()
@@ -884,7 +879,7 @@ class ProjectControllerTests(unittest.TestCase):
         self.controller.resume(self.conn, self.root, 'Re-judge the verifier evidence', None, True)
         self.assertEqual([r['profile'] for r in self.board.ready()], ['code-reviewer', 'security-reviewer'])
         self.assertEqual(self.conn.execute('SELECT COUNT(*) FROM factory_workflow_stages').fetchone()[0], stages + 2)
-        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM factory_workflow_stages WHERE kind='verify'").fetchone()[0], 3)  # no new verifier
+        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM factory_workflow_stages WHERE kind='verify'").fetchone()[0], 2)  # no new verifier
 
     # --- structured constraints, specification conflicts and extra repairs ---
     PALETTE = dict(kind='palette', reason='Only the approved palette may be used by the HUD', colors=['#1C1C1F', '#4A3A1E', '#F2A020'])
@@ -976,7 +971,7 @@ class ProjectControllerTests(unittest.TestCase):
     def used(self):
         return budget_used(self.project()['work'])
 
-    HARNESS = dict(verdict='FAIL', ac_results={'AC1': 'unverified:harness'})
+    HARNESS = dict(verdict='FAIL', harness_gaps=['the score has no probe hook'])
 
     def test_a_harness_only_failure_is_an_orchestration_recovery_and_leaves_the_product_budget_untouched(self):
         self.limit_repairs(0)  # a product repair would be out of budget immediately
@@ -986,7 +981,7 @@ class ProjectControllerTests(unittest.TestCase):
         self.assertEqual(self.used(), (0, 1))
         charge = self.project()['work']['charges'][0]
         self.assertEqual(charge['kind'], 'orchestration')
-        self.assertIn('unverified:harness', charge['reason'])
+        self.assertIn('harness: the score has no probe hook', charge['reason'])
         self.only('verifier')
 
     def test_orchestration_recoveries_are_bounded_then_a_human_decides(self):
@@ -1128,12 +1123,12 @@ class ProjectControllerTests(unittest.TestCase):
 
     def test_a_repair_card_the_worker_blocked_is_redispatched_as_a_new_attempt_after_a_decision(self):
         self.plan(); self.board.complete(self.only('developer')); self.tick()
-        findings = ['F1|HIGH|AC1|code.py|Real defect to repair', 'F2|MEDIUM|AC1|notes.md|Wording a human must confirm']
-        self.board.complete(self.only('verifier'), verdict='FAIL', ac_results={'AC1': 'fail'}, findings=findings, repair_domains=['code']); self.tick()
+        findings = ['F1|HIGH|code.py|Real defect to repair', 'F2|MEDIUM|notes.md|Wording a human must confirm']
+        self.board.complete(self.only('verifier'), verdict='FAIL', findings=findings, repair_domains=['code']); self.tick()
         stalled = self.stall('fixer')                                                                         # the worker keeps calling kanban_block
         self.tick(); self.no_retro(); self.tick()
         self.assertEqual(self.state.read_root(self.conn, self.root)['phase'], 'blocked')
-        waiver = dict(waivers=[dict(ac='AC1', path='notes.md', source='verifier', reason='Human confirmed this wording is authoritative')])
+        waiver = dict(waivers=[dict(path='notes.md', source='verifier', reason='Human confirmed this wording is authoritative')])
         self.controller.resume(self.conn, self.root, 'Waive F2 only; F1 still needs repair', waiver)
         self.tick()
         fresh = self.only('fixer')  # the same profile again: a new attempt, not the blocked card and not another stop
@@ -1141,7 +1136,7 @@ class ProjectControllerTests(unittest.TestCase):
         self.assertEqual((fresh['stage_key'], fresh['evidence_retry']), (stalled['stage_key'], stalled['evidence_retry'] + 1))
         self.assertNotIn('terminal', self.project())
         card = self.board.cards[fresh['task_id']]['body']
-        self.assertIn('F1|HIGH|AC1|code.py', card); self.assertNotIn('F2|MEDIUM', card)
+        self.assertIn('F1|HIGH|code.py', card); self.assertNotIn('F2|MEDIUM', card)
 
     def test_a_decision_after_one_repair_of_the_cycle_finished_reverifies_that_tree(self):
         self.plan(art=True); self.board.complete(self.only('developer')); self.tick()
@@ -1324,8 +1319,8 @@ class ProjectControllerTests(unittest.TestCase):
         self.board.complete(self.only('verifier')); self.tick()
         for row in self.board.ready():
             if row['profile'] == 'code-reviewer':
-                self.board.complete(row, verdict='CHANGES_REQUIRED' if severity in ('HIGH', 'BLOCKER') else 'NO_BLOCKING_FINDINGS',
-                                    findings=['F1|%s|AC1|%s|the texture is too gritty and the look differs from the reference' % (severity, path)])
+                self.board.complete(row, verdict='CHANGES_REQUIRED',
+                                    findings=['F1|%s|%s|the texture is too gritty and the look differs from the reference' % (severity, path)])
             else:
                 self.complete_review(row)
         self.tick()
@@ -1371,16 +1366,17 @@ class ProjectControllerTests(unittest.TestCase):
     def test_the_gate_waives_only_medium_visual_findings_of_non_art_reviewers_on_image_files(self):
         from factory_dashboard.workflow_gate import evaluate_cycle
         from types import SimpleNamespace
-        def writer(): return SimpleNamespace(valid=True, metadata=dict(verdict='DONE', manifest_sha12='m', ac_ids=['AC1']))
+        def writer(): return SimpleNamespace(valid=True, metadata=dict(verdict='DONE', manifest_sha12='m'))
         def reader(profile, finding): return SimpleNamespace(valid=True, kind='review', metadata=dict(manifest_sha12='m', source_profile=profile, findings=[finding], verdict='CHANGES_REQUIRED' if '|HIGH|' in finding or profile == 'art-reviewer' else 'NO_BLOCKING_FINDINGS', tool_incidents=[], blocked_tools=[]))
-        png = lambda sev: f'F1|{sev}|AC1|Assets/a.png|looks off'
-        verifier = lambda: SimpleNamespace(valid=True, kind='verify', metadata=dict(manifest_sha12='m', source_profile='verifier', ac_results={'AC1': 'pass'}, failed_checks=[], checks_failed=0,
+        png = lambda sev: f'F1|{sev}|Assets/a.png|looks off'
+        verifier = lambda: SimpleNamespace(valid=True, kind='verify', metadata=dict(manifest_sha12='m', source_profile='verifier', failed_checks=[], checks_failed=0,
                                                                               release_audit='PASS', verdict='PASS', findings=[], tool_incidents=[], blocked_tools=[]))
         for profile, sev, blocks in (('code-reviewer', 'MEDIUM', False), ('security-reviewer', 'MEDIUM', False), ('code-reviewer', 'HIGH', True), ('art-reviewer', 'MEDIUM', True)):
             decision = evaluate_cycle(writer(), [verifier(), reader(profile, png(sev))], None, 5, 0, dict(visual_final_only=True))
             self.assertEqual(decision.decision == 'repair', blocks, (profile, sev))
-        off = evaluate_cycle(writer(), [verifier(), reader('code-reviewer', png('MEDIUM'))], None, 5, 0, dict())
-        self.assertEqual(off.decision, 'repair')                                   # without the flag the old behaviour is unchanged
+        asked = lambda: SimpleNamespace(valid=True, kind='review', metadata=dict(reader('code-reviewer', png('MEDIUM')).metadata, verdict='CHANGES_REQUIRED'))
+        self.assertEqual(evaluate_cycle(writer(), [verifier(), asked()], None, 5, 0, dict()).decision, 'repair')   # without the flag a requested change blocks
+        self.assertEqual(evaluate_cycle(writer(), [verifier(), asked()], None, 5, 0, dict(visual_final_only=True)).decision, 'pass')
 
     def test_owned_paths_come_only_from_explicit_finding_files_and_fail_closed(self):
         from factory_dashboard.project_controller import owned_paths
@@ -1650,22 +1646,27 @@ class ProjectControllerTests(unittest.TestCase):
         self.plan()
         row = self.only('developer')
         lint_lines = ['MEDIUM palette: Assets/Art/Room01/fx-vignette.png — 156 colours off palette, e.g. #282929', 'a note in free text']
-        self.board.complete(row, findings=lint_lines + ['F1|LOW|AC1|code.py|a well-formed finding'])
+        self.board.complete(row, findings=lint_lines + ['F1|LOW|code.py|a well-formed finding'])
         self.tick()
         project = self.project()
         self.assertNotIn('terminal', project)                                              # accepted and on to verification
         self.assertEqual(project.get('handoff_retries', {}).get('task-code-implement:0', 0), 0)
         self.assertEqual(self.project()['work']['step'], 'verifying')
         history = next(h for h in project['history'] if h['key'] == 'task-code-implement')
-        self.assertEqual(history['findings'], ['F1|LOW|AC1|code.py|a well-formed finding'])  # the well-formed one stays
+        self.assertEqual(history['findings'][2], 'F1|LOW|code.py|a well-formed finding')       # every line is kept as a note, none rejects the work
+        self.assertIn('156 colours off palette', history['findings'][0])
 
-    def test_a_reviewers_malformed_findings_are_still_rejected(self):
+    def test_a_reviewers_free_text_finding_is_kept_and_acted_on_not_rejected(self):
         self.plan(); self.board.complete(self.only('developer')); self.tick()
         self.board.complete(self.only('verifier')); self.tick()
         reviewer = next(r for r in self.board.ready() if r['profile'] == 'code-reviewer')
-        self.board.complete(reviewer, verdict='CHANGES_REQUIRED', findings=['MEDIUM palette: not the schema'])
+        self.board.complete(reviewer, verdict='CHANGES_REQUIRED', findings=['palette: the HUD uses an off-palette amber'])
+        for row in self.board.ready():
+            self.board.complete(row)
         self.tick()
-        self.assertTrue(any('Invalid finding schema' in e['reason'] for e in self.project().get('orchestration_log', []) if e['kind'] == 'handoff_retry'))
+        self.assertFalse([e for e in self.project().get('orchestration_log', []) if e['kind'] == 'handoff_retry'])
+        fixer = self.board.cards[self.only('fixer')['task_id']]['body']
+        self.assertIn('off-palette amber', fixer)
 
     def test_evidence_that_the_session_never_produced_is_refused_as_invented(self):
         self.plan()
@@ -1703,9 +1704,9 @@ class ProjectControllerTests(unittest.TestCase):
 
     def test_the_bounded_retry_ends_at_its_limit_with_the_stop_the_worker_earned(self):
         self.plan()
-        for attempt in range(1, 4):
+        for attempt in range(1, 3):
             self.blocked_plain(self.only('developer')); self.tick()
-            if attempt < 3:
+            if attempt < 2:
                 self.assertNotIn('terminal', self.project(), attempt)
         self.assertEqual(self.project()['handoff_retries']['task-code-implement:0'], 2)
         self.assertEqual(self.project()['terminal']['phase'], 'human_review')       # an exhausted handoff budget is a stop for a human, never an unlimited loop
@@ -1726,7 +1727,7 @@ class ProjectControllerTests(unittest.TestCase):
         self.plan()
         body = self.board.cards[self.only('developer')['task_id']]['body']
         for text in ('BLOCKED is a last resort', 'metadata.blocked_evidence', 'a missing .factory/include.txt entry (add the path)', 'an unspecified pixel size (derive it)',
-                     'a path or filename named in the acceptance text (create it)', 'costs no repair budget'):
+                     'a path or filename named in the task (create it)', 'costs no repair budget'):
             self.assertIn(text, body)
         self.board.complete(self.only('developer')); self.tick()
         self.board.complete(self.only('verifier')); self.tick()
@@ -1799,34 +1800,18 @@ class ProjectControllerTests(unittest.TestCase):
         self.assertIn('npm audit', card); self.assertIn('ENOLOCK', card); self.assertIn('residual_risk and never in failed_checks', card)
 
     # --- uncovered project ACs are surfaced, reviewed and made explicit integration work ---
-    def test_an_uncovered_project_ac_is_recorded_shown_to_the_plan_reviewer_and_is_not_an_error(self):
+    def test_a_plan_with_criteria_ids_in_any_spelling_is_accepted_and_nothing_tracks_them(self):
+        # The run that stopped this refactor: the architect wrote AC7a/AC7b and the factory rejected the plan three times.
         self.start_planning()
-        self.architect(ac_ids=['AC1', 'AC2'])
-        self.assertEqual(self.project()['uncovered_acs'], ['AC2'])
-        self.assertNotIn('1', self.project().get('plan_validation_retries', {}))  # accepted on the first submission, no correction round
+        self.architect([dict(CODE, acceptance={'AC7a': 'Bricks look studded', 'AC7b': 'Score shows'})], ac_ids=['AC1', 'AC7a'])
+        project = self.project()
+        self.assertNotIn('1', project.get('plan_validation_retries', {}))
+        self.assertNotIn('uncovered_acs', project); self.assertNotIn('ac_ids', project)
+        self.assertNotIn('acceptance', project['tasks'][0])
+        self.assertIn('Bricks look studded', project['tasks'][0]['description'])
         review = self.board.cards[self.only('code-reviewer')['task_id']]['body']
-        self.assertIn('UNCOVERED ACCEPTANCE CRITERIA: no task states AC2', review)
-        self.assertIn('BLOCKER finding that names its AC id', review)
-        self.assertTrue(self.conn.execute("SELECT 1 FROM factory_workflow_events WHERE kind='plan_uncovered_acs'").fetchone())
-        self.assertTrue(any(l['kind'] == 'plan_uncovered_acs' and l['acs'] == ['AC2'] for l in self.project()['orchestration_log']))
+        self.assertNotIn('UNCOVERED', review); self.assertNotIn('AC id', review)
 
-    def test_a_fully_covered_plan_adds_no_uncovered_note(self):
-        self.start_planning(); self.architect()
-        self.assertEqual(self.project()['uncovered_acs'], [])
-        self.assertNotIn('UNCOVERED', self.board.cards[self.only('code-reviewer')['task_id']]['body'])
-
-    def test_integration_states_each_uncovered_ac_with_its_plan_text(self):
-        from factory_dashboard.project_controller import ProjectController
-        plan = Path(self.temp.name) / 'PLAN.md'
-        plan.write_text('# Plan\n- **AC1** The room loads\n- **AC2**: Enemies drop a pickup when defeated\n')
-        project = dict(ac_ids=['AC1', 'AC2'], uncovered_acs=['AC2'], plans=[dict(profile='architect', path=str(plan))])
-        acceptance = ProjectController._integration_acceptance(project)
-        self.assertEqual(acceptance['AC1'], 'Project PLAN.md: AC1')
-        self.assertTrue(acceptance['AC2'].startswith('NOT STATED BY ANY PLANNED TASK: implement and verify it here. Enemies drop a pickup when defeated'))
-        project['plans'] = []  # an unreadable plan still yields an explicit criterion
-        self.assertIn('NOT STATED BY ANY PLANNED TASK', ProjectController._integration_acceptance(project)['AC2'])
-
-    # --- stage retry: re-run only the stopped stage, keep history ---
     def stopped_on_a_blocked_writer(self):
         self.plan()
         self.block(self.only('developer'), 'The linter cannot express the plan')
@@ -1888,7 +1873,7 @@ class ProjectControllerTests(unittest.TestCase):
 
     # --- bounded plan_correction, separate from architectural replans ---
     BASELINE = 'deadbeefcafe1234'
-    LOCAL = ['F1|MEDIUM|AC1|code|State that the waived check is reported as waived, never as pass']
+    LOCAL = ['F1|HIGH|code|State that the waived check is reported as waived, never as pass']
 
     def reviewed_plan(self, findings, classes=None, original_text=None):
         self.start_planning(); self.architect()
@@ -1934,13 +1919,13 @@ class ProjectControllerTests(unittest.TestCase):
         self.assertEqual(self.project()['replans'], 1)
 
     def test_one_architectural_finding_among_corrections_makes_the_whole_review_a_replan(self):
-        self.reviewed_plan([*self.LOCAL, 'F2|HIGH|AC1|code|A task is missing'], {'F1': 'correction', 'F2': 'architectural'})
+        self.reviewed_plan([*self.LOCAL, 'F2|HIGH|code|A task is missing'], {'F1': 'correction', 'F2': 'architectural'})
         self.assertEqual(self.only('architect')['cycle'], 1)
         self.assertNotIn('correction', self.project())
 
-    def test_a_correction_that_changes_an_acceptance_criterion_becomes_an_architectural_replan(self):
+    def test_a_correction_that_changes_a_tasks_risk_becomes_an_architectural_replan(self):
         self.reviewed_plan(self.LOCAL, {'F1': 'correction'}, self.BASELINE)
-        self.correct(tasks=[dict(CODE, acceptance={'AC1': 'A weaker criterion'})])
+        self.correct(tasks=[dict(CODE, risk='high')])
         project = self.project()
         self.assertNotIn('terminal', project)
         self.assertNotIn('correction', project)
@@ -1960,7 +1945,7 @@ class ProjectControllerTests(unittest.TestCase):
         spent = self.project()
         spent['replans'] = 2
         self.conn.execute('UPDATE factory_project_execution SET document=?', (json.dumps(spent, sort_keys=True),))
-        self.correct(tasks=[dict(CODE, acceptance={'AC1': 'A weaker criterion'})])
+        self.correct(tasks=[dict(CODE, risk='high')])
         self.assertEqual(self.project()['terminal']['phase'], 'human_review')
         self.assertIn('replan budget is exhausted', self.project()['terminal']['reason'])
         self.assertEqual(self.project()['replans'], 2)
@@ -1983,7 +1968,7 @@ class ProjectControllerTests(unittest.TestCase):
         self.reviewed_plan(self.LOCAL, {'F1': 'correction'}, self.BASELINE)
         for _ in range(2):
             self.correct()
-            self.focused_review(verdict='DONE', findings=['F1|MEDIUM|AC1|code|Still unresolved'])
+            self.focused_review(verdict='DONE', findings=['F1|HIGH|code|Still unresolved'])
         self.assertEqual(self.project()['terminal']['phase'], 'human_review')
         self.assertIn('Plan correction budget exhausted after 2 attempts', self.project()['terminal']['reason'])
         self.assertEqual(self.project().get('replans', 0), 0)  # the architectural budget was never touched
@@ -1992,7 +1977,7 @@ class ProjectControllerTests(unittest.TestCase):
     def test_the_focused_review_reports_a_plan_defect_when_the_architecture_changed(self):
         self.reviewed_plan(self.LOCAL, {'F1': 'correction'}, self.BASELINE)
         self.correct()
-        self.focused_review(plan_defect='The correction quietly changed what AC1 requires')
+        self.focused_review(plan_defect='The correction quietly changed what the task requires')
         self.assertIn('architectural change', self.project()['terminal']['reason'])
 
     def test_a_structurally_invalid_correction_is_an_attempt_not_a_replan(self):

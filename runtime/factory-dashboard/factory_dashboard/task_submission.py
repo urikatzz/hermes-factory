@@ -10,15 +10,18 @@ class TaskSubmissionService:
         self._store=store;self._adapter=adapter;self._board=board;self._validate_roles=validate_roles
 
     def _validate(self,payload):
-        keys={'submission_id','defaults_revision','title','project','type','prompt','acceptance'}
-        if not keys <= set(payload) or set(payload) - keys - {'workflow_id','workflow_revision','workflow_defaults_revision'}:raise ConfigurationError('Invalid submission fields')
+        keys={'submission_id','defaults_revision','title','project','type','prompt'}
+        if not keys <= set(payload) or set(payload) - keys - {'acceptance','workflow_id','workflow_revision','workflow_defaults_revision'}:raise ConfigurationError('Invalid submission fields')
+        if isinstance(payload.get('acceptance'),str) and payload['acceptance'].strip():
+            payload['prompt']=payload['prompt'].rstrip()+'\n\n'+payload['acceptance'].strip()   # an older form's separate field is part of the request
+        payload.pop('acceptance',None)
         try:
             if str(uuid.UUID(payload['submission_id']))!=payload['submission_id']:raise ValueError()
         except (ValueError,TypeError,AttributeError):raise ConfigurationError('Invalid submission identity')
-        for key in ('title','project','type','prompt','acceptance'):
+        for key in ('title','project','type','prompt'):
             if not isinstance(payload[key],str) or '\x00' in payload[key]:raise ConfigurationError('Invalid task text')
         if not payload['title'].strip() or len(payload['title'])>200 or any(x in payload['title'] for x in '\r\n'):raise ConfigurationError('Title must be one line, 1–200 characters')
-        if not payload['prompt'].strip() or len(payload['prompt'])+len(payload['acceptance'])>12000:raise ConfigurationError('Request and acceptance must total 1–12,000 characters')
+        if not payload['prompt'].strip() or len(payload['prompt'])>12000:raise ConfigurationError('The request must be 1–12,000 characters')
         if payload['type'] not in TASK_TYPES:raise ConfigurationError('Invalid task type')
         if payload['project'] not in {p['id'] for p in self._adapter.list_projects()}:raise ConfigurationError('Project is no longer available')
 

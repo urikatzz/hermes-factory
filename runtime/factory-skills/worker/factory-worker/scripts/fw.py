@@ -165,14 +165,6 @@ def rows(root):
     return out
 
 
-def ac_ids(root):
-    path = os.path.join(root, PLAN)
-    if not os.path.isfile(path):
-        return []
-    with open(path, encoding="utf-8", errors="replace") as f:
-        return ["AC%d" % i for i in sorted({int(x) for x in re.findall(r"\bAC(\d{1,3})\b", f.read())})]
-
-
 def owned_set(root, manifest, owned):
     """Validate a repair task's owned paths, failing closed: each must be an explicit safe relative file path listed in the manifest."""
     if not owned:
@@ -241,7 +233,7 @@ def check(root, expect=None, owned=None, baseline_tgz=None):
     outside = [m for m in mismatched if owned is None or m not in owned]
     res = {"ok": not (missing or outside or bad), "sha12": sha12(root), "files": len(manifest),
            "missing": missing[:50], "mismatched": outside[:50], "excluded_listed": bad[:50],
-           "ac_ids": ac_ids(root), "dir": root}
+           "dir": root}
     if owned is not None:
         accepted = sorted(m for m in mismatched if m in owned)
         added = sorted({rel for _, rel in (current or [])} - {rel for _, rel in manifest}) if baseline_sha else []
@@ -331,7 +323,7 @@ def cmd_manifest(a):
         f.writelines("%s  %s\n" % (sha256(os.path.join(root, r)), r) for r in sorted(files))
     os.replace(tmp, os.path.join(root, MANIFEST))
     unlisted = [r for r in walk(root, "", []) if r not in files and not r.startswith(".factory/")]
-    emit({"ok": True, "manifest": MANIFEST, "sha12": sha12(root), "files": len(files), "ac_ids": ac_ids(root),
+    emit({"ok": True, "manifest": MANIFEST, "sha12": sha12(root), "files": len(files),
           "unlisted_not_in_manifest": unlisted[:50], "excluded_inside_listed_dirs": skipped[:30],
           "deferred_missing": deferred[:50], "final": final, "dir": root})
 
@@ -383,7 +375,7 @@ def cmd_snapshot(a):
     copy, code = check(src, s12)
     size = os.path.getsize(tgz)
     emit({"ok": code == 0, "sha12": s12, "tgz": tgz, "tgz_bytes": size, "attachable": size <= TGZ_ATTACH_MAX,
-          "src_dir": src, "files": copy["files"], "ac_ids": res["ac_ids"], "project_dir": root}, code)
+          "src_dir": src, "files": copy["files"], "project_dir": root}, code)
 
 
 def cmd_delta(a):

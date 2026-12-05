@@ -44,9 +44,12 @@ class ComparisonTests(unittest.TestCase):
     def test_a_director_mismatch_cannot_be_reported_as_nonblocking(self):
         self.record['outcome']='fail';self.record['criteria'][0]['outcome']='fail'
         result=self.result()
-        result.metadata.update(verdict='CHANGES_REQUIRED',findings=['F1|LOW|-|render.png|Wrong silhouette'])
-        with self.assertRaisesRegex(ConfigurationError,'blocking'):
+        result.metadata.update(verdict='NO_BLOCKING_FINDINGS',findings=['F1|LOW|render.png|Wrong silhouette'])
+        with self.assertRaisesRegex(ConfigurationError,'CHANGES_REQUIRED'):
             validate_comparison('art-reviewer',result,[self.plan],False)
+        # Asking for changes is what makes a mismatch block at the gate, whatever severity the reviewer gave its findings.
+        result.metadata.update(verdict='CHANGES_REQUIRED')
+        validate_comparison('art-reviewer',result,[self.plan],False)
 
     def test_scratch_evidence_references_resolve_after_attachment_retention(self):
         self.record['evidence']=['/deleted/scratch/render.png']
