@@ -242,7 +242,7 @@ class ProjectController:
                 tries = project.setdefault('handoff_retries', {}).get(token, 0)
                 if tries < MAX_HANDOFF_RETRIES:
                     reason = ('Unsupported block: you stopped with kanban_block (' + str(getattr(task_row, 'result', '') or '')[:300] + '). BLOCKED is a last resort after a real attempt, and a writer reports it as a handoff '
-                              'with metadata.blocked_evidence ([{"command", "output"}] matching your own tool calls). If the next step is yours to take (regenerate the images, add the include entry, derive the size, '
+                              'with metadata.blocked_reason (and metadata.plan_defect if the task itself is wrong). If the next step is yours to take (regenerate the images, add the include entry, derive the size, '
                               'use the fit tool\'s own options), take it and finish the work.')
                     project['handoff_retries'][token] = tries + 1
                     project.setdefault('orchestration_log', []).append(dict(kind='handoff_retry', key=key, attempt=tries + 1, reason=reason[:600], at=int(time.time())))
@@ -286,7 +286,9 @@ class ProjectController:
             if isinstance(defect, str) and defect.strip():
                 raise ProjectBlocked('Tool defect reported by ' + profile + ': ' + defect.strip() + '. This is a tooling or workflow defect, not a failed repair: it is not held against the product repair budget. '
                                      'Fix the tool or its instruction, then resume. (' + result.metadata.get('blocked_reason', key) + ')')
-            raise ProjectBlocked('Stage blocked: ' + result.metadata.get('blocked_reason', key))
+            defect = result.metadata.get('plan_defect')
+            raise ProjectBlocked('Stage blocked: ' + result.metadata.get('blocked_reason', key)
+                                 + (' Plan defect: ' + defect.strip() + ' Choose a replan or a plan correction under Handle it.' if isinstance(defect, str) and defect.strip() else ''))
         self._controller._accept(conn, row, result)
         project['active_keys'].remove(token)
         history = dict(key=key, profile=profile, task_id=row['task_id'], run_id=result.run_id, cycle=cycle,
@@ -349,35 +351,16 @@ class ProjectController:
         return '; '.join(f"{c['requirement']} [{c['kind']}: '{c['keyword']}'] {c['document']}:{c['line']}: {c['text']}" for c in findings[:5])
 
     def _unsupported_block(self, conn, kind, profile, result):
-        """A writer that finishes BLOCKED must show the failure it hit: `blocked_evidence` = [{"command": ..., "output": ...}], each output a real excerpt (at least 15 characters) found in the
-        tool output of its own session log. Missing or unverifiable evidence is a worker slip, not a stop for a human: the worker is sent back through the bounded handoff retry (no repair budget).
-        A specification conflict and a declared tool defect carry their own account and are exempt."""
+        """A writer that finishes BLOCKED must say why. Any stated cause (blocked_reason, plan_defect, spec_conflicts, tool_defect) is accepted as written
+        and goes to the human; blocked_evidence is optional supporting detail and is never matched against the session log. Only a BLOCKED with no
+        account at all is sent back (bounded handoff retry, no repair budget)."""
         meta = result.metadata
-        if kind not in ('implement', 'repair') or meta.get('verdict') != 'BLOCKED' or meta.get('spec_conflicts') or (isinstance(meta.get('tool_defect'), str) and meta['tool_defect'].strip()):
+        if kind not in ('implement', 'repair') or meta.get('verdict') != 'BLOCKED':
             return None
-        evidence = meta.get('blocked_evidence')
-        how = ('Finishing BLOCKED needs metadata.blocked_evidence: [{"command": "<the exact command or file you tried>", "output": "<an excerpt of what it printed, at least 15 characters>"}]. '
-               'BLOCKED is a last resort after a real attempt. These are never blockers because you do them yourself: a missing include-list entry (add it), a plan not staged in .factory (copy it from the card paths), '
-               'an unspecified pixel size (derive it), a path named in the task. Make the real attempt, then either finish the work or report the exact failure.')
-        if not isinstance(evidence, list) or not evidence or len(evidence) > 10 or any(not isinstance(e, dict) or not str(e.get('command', '')).strip() or len(str(e.get('output', '')).strip()) < 15 for e in evidence):
-            return 'Unsupported BLOCKED: no evidence of an attempt. ' + how
-        try:
-            run = self._board.get_run(conn, result.run_id)
-            session = (getattr(run, 'metadata', None) or {}).get('worker_session_id')
-            events = refs.tool_events(profile, session, self._hermes_home())
-        except Exception as exc:
-            return 'Unsupported BLOCKED: the worker session log could not be read to confirm the evidence (' + str(exc)[:120] + '). ' + how
-        squash = lambda text: ' '.join(str(text).split())
-        outputs = squash(' '.join(e['output'] for e in events))
-        calls = squash(' '.join(e['arguments'] for e in events))
-        missing = [e for e in evidence if squash(e['output']) not in outputs or squash(e['command'])[:60] not in calls]
-        if missing:
-            return 'Unsupported BLOCKED: the evidence does not match the tool calls and outputs of your session (' + str(len(missing)) + ' of ' + str(len(evidence)) + ' items were never run or never printed that). ' + how
-        reason = str(meta.get('blocked_reason', '')) + ' ' + str(meta.get('blocked_summary', ''))
-        if re.search(r'(no|not|without|lack\w*|missing|unavailable|cannot (?:use|find))\W+(?:\w+\W+){0,6}?(?:file[- ]?writ\w*|write[_ ]file|patch)\b', reason, re.I) and not any(e['name'] in ('write_file', 'patch') for e in events):
-            return ('Unsupported BLOCKED: you say no file-writing tool is available, but your session never called write_file or patch. A refused inline interpreter or heredoc (python -c, cat >) is not a missing tool: '
-                    'the file tools write_file and patch are always available to you. Call write_file or patch on the file you need to change, then continue; report a tool failure only with the exact error those tools returned.')
-        return None
+        if meta.get('spec_conflicts') or any(isinstance(meta.get(k), str) and meta[k].strip() for k in ('blocked_reason', 'plan_defect', 'tool_defect', 'blocked_summary')):
+            return None
+        return ('BLOCKED without a reason. BLOCKED is a last resort after a real attempt: if the next step is yours (add an include entry, derive a size, copy a plan), '
+                'take it and finish; otherwise say what stopped you in metadata.blocked_reason (and metadata.plan_defect if the task itself is wrong).')
 
     def _inspection_problem(self, conn, project, profile, key, result, context):
         """A stage that decides or judges visuals must prove it opened each approved reference image. None when satisfied or not required.

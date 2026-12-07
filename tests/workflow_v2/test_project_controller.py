@@ -1576,11 +1576,11 @@ class ProjectControllerTests(unittest.TestCase):
         self.finish_repair(row, dict(baseline_sha12=base[:12], owned=['code.py'], differed=['code.py'], accepted_owned=['code.py'], rejected_outside_scope=[]))
         self.assertFalse(any(e['kind'] == 'start_check_owned' for e in self.project().get('orchestration_log', [])))
 
-    # --- BLOCKED is a last resort and needs proof of a real attempt ---
+    # --- BLOCKED is a last resort and needs a stated reason (never matched against the session log) ---
     def blocked_plain(self, row, **extra):
-        self.board.complete(row, verdict='BLOCKED', blocked_reason='The plan is not staged', **extra)
+        self.board.complete(row, verdict='BLOCKED', **extra)
 
-    def test_a_writer_that_finishes_blocked_with_no_evidence_is_sent_back_not_stopped_and_costs_no_budget(self):
+    def test_a_writer_that_finishes_blocked_with_no_reason_is_sent_back_not_stopped_and_costs_no_budget(self):
         self.plan()
         row = self.only('developer')
         self.blocked_plain(row); self.tick()
@@ -1588,22 +1588,11 @@ class ProjectControllerTests(unittest.TestCase):
         self.assertNotIn('terminal', project)                                        # the project did not stop for a human
         self.assertEqual(project['handoff_retries'], {'task-code-implement:0': 1})   # a bounded handoff retry...
         self.assertEqual(self.used(), (0, 0))                                        # ...that spends no repair budget
-        self.assertTrue(any(e['kind'] == 'handoff_retry' and 'Unsupported BLOCKED' in e['reason'] for e in project['orchestration_log']))
+        self.assertTrue(any(e['kind'] == 'handoff_retry' and 'BLOCKED without a reason' in e['reason'] for e in project['orchestration_log']))
         again = self.only('developer')
         self.assertNotEqual(again['task_id'], row['task_id'])                        # a fresh card for the same stage
         body = self.board.cards[again['task_id']]['body']
-        self.assertIn('Unsupported BLOCKED: no evidence of an attempt', json.dumps(self.board.get_task(self.conn, again['task_id']).__dict__, default=str) + body)
-
-    def test_a_claim_that_no_file_writing_tool_exists_is_sent_back_when_the_session_never_called_one(self):
-        self.plan()
-        row = self.only('developer')
-        self.block(row, reason='AC3 cannot proceed: this run has no enabled file-writing tool; the inline python -c probe was refused by the safety guard')   # the evidence is a real, refused probe
-        self.tick()
-        project = self.project()
-        self.assertNotIn('terminal', project)
-        self.assertEqual(project['handoff_retries'], {'task-code-implement:0': 1}); self.assertEqual(self.used(), (0, 0))
-        entry = [e for e in project['orchestration_log'] if e['kind'] == 'handoff_retry'][-1]
-        self.assertIn('never called write_file or patch', entry['reason']); self.assertIn('always available', entry['reason'])
+        self.assertIn('BLOCKED without a reason', json.dumps(self.board.get_task(self.conn, again['task_id']).__dict__, default=str) + body)
 
     def test_a_missing_write_tool_claim_stands_when_the_worker_really_tried_the_file_tools(self):
         self.plan()
@@ -1622,7 +1611,7 @@ class ProjectControllerTests(unittest.TestCase):
     def test_writer_cards_say_that_a_refused_inline_script_is_not_a_missing_tool(self):
         self.plan()
         body = self.board.cards[self.only('developer')['task_id']]['body']
-        for text in ('a refused `python3 -c` or heredoc is not a missing tool', 'write_file and patch tools, which are always available'):
+        for text in ('A refused `python3 -c` or heredoc is not a missing tool', 'write and change files with the write_file and patch tools'):
             self.assertIn(text, body)
 
     def test_a_writer_that_gives_up_through_kanban_block_is_sent_back_twice_then_the_stop_stands(self):
@@ -1668,32 +1657,17 @@ class ProjectControllerTests(unittest.TestCase):
         fixer = self.board.cards[self.only('fixer')['task_id']]['body']
         self.assertIn('off-palette amber', fixer)
 
-    def test_evidence_that_the_session_never_produced_is_refused_as_invented(self):
+    def test_a_stated_reason_stops_for_a_human_even_when_the_evidence_is_paraphrased(self):
         self.plan()
         row = self.only('developer')
-        record_tool_session(self.home, 'developer', 'inventedsession1', 'ls', 'total 8 drwxr-xr-x something real')
-        self.board.complete(row, verdict='BLOCKED', blocked_reason='Blocked by the approvals guard',
-                            blocked_evidence=[dict(command='sh tool.sh', output='the approvals guard refused this command outright')])
-        run = self.conn.execute('SELECT id,metadata FROM task_runs WHERE task_id=? ORDER BY id DESC', (row['task_id'],)).fetchone()
-        meta = json.loads(run[1]); meta['worker_session_id'] = 'inventedsession1'
-        self.conn.execute('UPDATE task_runs SET metadata=? WHERE id=?', (json.dumps(meta), run[0])); self.conn.commit()
+        self.board.complete(row, verdict='BLOCKED', blocked_reason='upstream plan defect: the task requires .factory/check.sh, which the manifest excludes',
+                            plan_defect='scaffold-gate names .factory/check.sh, which cannot be delivered',
+                            blocked_evidence=[dict(command='cat check.sh (in PROJECT_DIR)', output='a paraphrase the session never printed')])
         self.tick()
-        self.assertNotIn('terminal', self.project())
-        self.assertTrue(any('does not match the tool calls and outputs of your session' in e['reason'] for e in self.project()['orchestration_log'] if e['kind'] == 'handoff_retry'))
-
-    def test_evidence_with_quotes_and_newlines_matches_the_json_encoded_session_log(self):
-        self.plan()
-        row = self.only('developer')
-        command = 'sh $HOME/.hermes/scripts/unity_gate.sh . EditMode .'
-        output = 'UNITY_GATE FAIL EditMode (exit 6)\nError: The project at "/Users/me/worktree" is already open in a running Editor (PID 93915).'
-        record_tool_session(self.home, 'developer', 'quotedsession1', command, output)           # stored as {"output": "...\\"..."} in the log
-        self.board.complete(row, verdict='BLOCKED', blocked_reason='The Unity gate cannot run', blocked_evidence=[dict(command=command, output=output)])
-        run = self.conn.execute('SELECT id,metadata FROM task_runs WHERE task_id=? ORDER BY id DESC', (row['task_id'],)).fetchone()
-        meta = json.loads(run[1]); meta['worker_session_id'] = 'quotedsession1'
-        self.conn.execute('UPDATE task_runs SET metadata=? WHERE id=?', (json.dumps(meta), run[0])); self.conn.commit()
-        self.tick()
-        self.assertEqual(self.project()['terminal']['phase'], 'blocked')                          # genuine evidence is accepted: the stop is the worker's earned stop
-        self.assertEqual(self.project().get('handoff_retries', {}), {})
+        project = self.project()
+        self.assertEqual(project['terminal']['phase'], 'blocked')
+        self.assertEqual(project.get('handoff_retries', {}), {})
+        self.assertIn('Plan defect: scaffold-gate names .factory/check.sh', project['terminal']['reason'])
 
     def test_evidence_that_matches_the_session_is_a_genuine_block_and_still_stops_for_a_human(self):
         self.plan()
@@ -1726,13 +1700,13 @@ class ProjectControllerTests(unittest.TestCase):
     def test_writer_cards_carry_the_blocked_needs_evidence_rule_and_reviewer_cards_do_not(self):
         self.plan()
         body = self.board.cards[self.only('developer')['task_id']]['body']
-        for text in ('BLOCKED is a last resort', 'metadata.blocked_evidence', 'a missing .factory/include.txt entry (add the path)', 'an unspecified pixel size (derive it)',
-                     'a path or filename named in the task (create it)', 'costs no repair budget'):
+        for text in ('BLOCKED is a last resort', 'metadata.blocked_reason', 'a missing .factory/include.txt entry (add the path)', 'an unspecified pixel size (derive it)',
+                     'a path or filename named in the task (create it)', 'metadata.plan_defect when the task itself is wrong'):
             self.assertIn(text, body)
         self.board.complete(self.only('developer')); self.tick()
         self.board.complete(self.only('verifier')); self.tick()
         for row in self.board.ready():
-            self.assertNotIn('metadata.blocked_evidence', self.board.cards[row['task_id']]['body'], row['profile'])
+            self.assertNotIn('BLOCKED is a last resort', self.board.cards[row['task_id']]['body'], row['profile'])
 
     def test_a_non_artist_writer_card_has_no_fit_mode_text(self):
         self.plan()

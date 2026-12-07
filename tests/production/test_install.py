@@ -50,11 +50,11 @@ class InstallTests(unittest.TestCase):
 class SoulTextTests(unittest.TestCase):
     SOULS = ROOT / 'art_production/install'
 
-    def test_the_artist_soul_and_skill_say_blocked_needs_proof_of_an_attempt(self):
+    def test_the_artist_soul_and_skill_say_blocked_is_a_last_resort_with_a_reason(self):
         soul = (ROOT / 'art_production/install/artist.SOUL.md').read_text()
         skill = (ROOT / 'art_production/install/SKILL.md').read_text()
         for text in (soul, skill):
-            for fragment in ('BLOCKED is a last resort', 'blocked_evidence', 'include-list entry' if text is soul else 'include.txt', 'pixel size'):
+            for fragment in ('BLOCKED is a last resort', 'blocked_reason', 'include-list entry' if text is soul else 'include.txt', 'pixel size'):
                 self.assertIn(fragment, text)
 
     def test_the_artist_soul_runs_the_start_check_with_owned_paths_when_the_card_gives_them(self):
