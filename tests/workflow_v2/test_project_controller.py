@@ -783,6 +783,14 @@ class ProjectControllerTests(unittest.TestCase):
         self.assertIn('ui-ux-reviewer:F1', body)
         self.assertNotIn('art-reviewer:F2', body)
 
+    def test_a_repair_domain_no_agent_has_is_logged_and_the_findings_still_route(self):
+        # snake integration, 2026-12-08: a code reviewer declared repair_domains ["harness"]; the gate stopped the run and the
+        # supervisor re-ran the art review, which had nothing to do with it.
+        self.mixed(); self.review_round(ui_extra=dict(repair_domains=['harness']))
+        self.assertNotIn('terminal', self.project())
+        self.only('artist')
+        self.assertEqual([e['domains'] for e in self.project()['orchestration_log'] if e['kind'] == 'repair_domains_ignored'], [['harness']])
+
     def test_a_passing_verifiers_leftover_domain_does_not_summon_an_agent(self):
         self.mixed(repair_domains=['art']); self.review_round(art=False)
         self.only('fixer')
@@ -1504,6 +1512,7 @@ class ProjectControllerTests(unittest.TestCase):
         self.assertIn('authoritative baseline manifest for this check is ' + base, card)
         self.assertIn('still mandatory', card)
         self.assertIn('OWNED_PATHS governs only this start check, never what you may edit', card)
+        self.assertIn('Repair only the supplied findings, and any gate your repair breaks', card)   # its own breakage is never out of scope
 
     def test_a_retry_owns_what_its_rejected_earlier_attempt_changed(self):
         # snake hud-layout, 2026-12-08: the finding named a file to create; the first attempt also changed game.js and package.json and was
@@ -1528,16 +1537,29 @@ class ProjectControllerTests(unittest.TestCase):
         entry = [e for e in project['orchestration_log'] if e['kind'] == 'start_check_owned'][-1]
         self.assertEqual((entry['accepted'], entry['owned']), (['game.js'], ['game.js', 'package.json', 'tests/layout/run-matrix.js']))
 
+    def test_a_writer_listing_files_it_could_not_attach_is_noted_not_rejected(self):
+        # snake game-shell fixer and integration artist, 2026-12-08: writers work in PROJECT_DIR, which the kanban keeps no attachments from;
+        # each listed a report it wrote in the project and the rejection cost a retry run. A reader's artifacts are its evidence: still refused.
+        row = self.routed_repair('F1|HIGH|AC1|game.js:64-72|best does not rise live')
+        self.board.complete(row, verdict='DONE', artifacts=['/p/.factory/repair-report.md'], changed_files=['game.js'])
+        self.conn.execute("DELETE FROM attachments WHERE task_id=?", (row['task_id'],)); self.conn.commit()
+        self.tick()
+        self.assertFalse(any(e['kind'] == 'handoff_retry' for e in self.project().get('orchestration_log', [])))
+        reader = next(r for r in self.board.ready() if r['profile'] != 'fixer')                  # the repair went on to its readers
+        self.board.complete(reader, artifacts=['/p/game.js'])
+        self.conn.execute("DELETE FROM attachments WHERE task_id=? AND stored_path='/p/game.js'", (reader['task_id'],)); self.conn.commit()
+        self.tick()
+        self.assertTrue(any(e['kind'] == 'handoff_retry' and 'not a retained completion attachment' in e['reason'] for e in self.project()['orchestration_log']))
+
     def test_a_retry_created_by_a_rejected_handoff_owns_what_the_rejected_attempt_changed(self):
         # snake game-shell, 2026-12-08: the first repair attempt fixed game.js and created tests/storage-denied.test.js, then listed project files
         # as artifacts. _node rejected the handoff and created the retry card in the same call, with OWNED_PATHS built before the rejection
         # (game.js only), so the retry's start check rejected the new test file and the run stopped for an AI resolution.
         row = self.routed_repair('F1|HIGH|AC1|game.js:64-72|best does not rise live')
-        self.board.complete(row, verdict='DONE', artifacts=['/p/game.js'],
+        self.board.complete(row, verdict='DONE', manifest_sha12='not-a-digest',      # any rejected handoff; listing project files no longer is one
                             changed_files=['game.js', 'tests/storage-denied.test.js', '.factory/SHA256SUMS', 'node_modules/x/y.js', 'keys/id_rsa.pub', 'cfg/prod.env'])
-        self.conn.execute("DELETE FROM attachments WHERE task_id=? AND stored_path='/p/game.js'", (row['task_id'],)); self.conn.commit()
         self.tick()
-        self.assertTrue(any(e['kind'] == 'handoff_retry' and 'not a retained completion attachment' in e['reason'] for e in self.project()['orchestration_log']))
+        self.assertTrue(any(e['kind'] == 'handoff_retry' and 'Missing code manifest digest' in e['reason'] for e in self.project()['orchestration_log']))
         retry = next(r for r in self.board.ready() if r['profile'] == 'fixer')
         card = self.board.cards[retry['task_id']]['body']
         self.assertIn('OWNED_PATHS game.js,tests/storage-denied.test.js.', card)     # never a path fw.py refuses to own
@@ -1561,6 +1583,26 @@ class ProjectControllerTests(unittest.TestCase):
         wrongly = [p for p in corpus if ownable(p) and fw.excluded(p)]
         self.assertEqual(wrongly, [])
         self.assertTrue(all(ownable(p) and not fw.excluded(p) for p in ('game.js', 'tests/storage-denied.test.js', 'Assets/Art/wall 2.png', 'package.json')))
+
+    def test_a_resume_note_reaches_the_resumed_work_and_ends_when_its_task_passes(self):
+        self.plan(tasks=[CODE, dict(CODE, id='more', dependencies=['code'])])
+        self.block(self.only('developer'), 'The engine binary is missing'); self.tick()
+        self.conn.execute("UPDATE factory_workflow_roots SET phase='blocked'"); self.conn.commit()
+        self.controller.resume(self.conn, self.root, 'The engine is installed now; build with it.'); self.tick()
+        developer = next(r for r in self.board.ready() if r['profile'] == 'developer')
+        self.assertIn('The engine is installed now', self.board.cards[developer['task_id']]['body'])
+        later = None
+        for _ in range(8):   # finish everything that becomes ready (the stopped attempt's retro included) until the next task starts
+            later = next((r for r in self.board.ready() if r['profile'] == 'developer' and r['stage_key'].startswith('task-more')), None)
+            if later:
+                break
+            for row in self.board.ready():
+                self.board.complete(row)
+            self.tick()
+        self.assertIsNotNone(later)
+        self.assertIn('code', [c['id'] for c in self.project()['completed']])
+        self.assertNotIn('The engine is installed now', self.board.cards[later['task_id']]['body'])   # the note was about the stopped task
+        self.assertNotIn('recovery_note', self.project())
 
     def test_with_a_verified_baseline_snapshot_the_card_header_keeps_the_controller_baseline(self):
         import os

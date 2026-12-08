@@ -21,7 +21,7 @@ ASPECT_TOLERANCE = 0.01        # the capture must be framed like the reference
 COPY_TOLERANCE = 0.004         # mean per-channel difference below this means the "screenshot" is the reference (or a copy of it)
 ASPECTS = ('color', 'lighting', 'texture', 'proportion', 'missing_detail', 'composition', 'other')
 RENDER_KEYS = {'schema', 'renderer', 'command', 'exit_code', 'scene', 'project_dir', 'screenshot', 'screenshot_sha256', 'width', 'height', 'captured_at'}
-RENDER_OPTIONAL = {'engine', 'completeness', 'layout_sha256', 'isolated_clone', 'duration_seconds'}   # written by factory_unity.scene_capture from the engine's own attestation
+RENDER_OPTIONAL = {'engine', 'completeness', 'layout_sha256', 'isolated_clone', 'duration_seconds', 'presentation'}   # written by factory_unity.scene_capture from the engine's own attestation
 
 PROMPT = '''The first image is a screenshot of the assembled game scene, rendered by the game engine. The second image is the human-approved reference for the same scene.
 Both are shown at the same framing and resolution. Score how closely the whole scene matches the whole reference in composition, subjects and their proportions,
@@ -169,7 +169,12 @@ def run_scene_similarity(reference, screenshot, render_record, out, post=None, t
     result['completeness'] = done if isinstance(done, dict) else None
     result['attested'] = bool(isinstance(record, dict) and record.get('engine'))
     result['preliminary'] = not complete
-    result['final_acceptance'] = result['status'] == 'pass' and complete and result['attested']
+    # A web capture state may set game state only: where the page looks different from normal play, the score is of a screen no player sees.
+    shown = (record or {}).get('presentation') if isinstance(record, dict) else None
+    staged = list(shown.get('differences') or []) if isinstance(shown, dict) else []
+    if staged:
+        result['staged'] = staged[:30]
+    result['final_acceptance'] = result['status'] == 'pass' and complete and result['attested'] and not staged
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps(result, indent=2) + '\n')
     return result

@@ -154,6 +154,18 @@ class EngineAttestationAndAcceptanceTests(SceneFixture):
         self.assertTrue(result['preliminary']); self.assertFalse(result['final_acceptance'])
         self.assertEqual(result['completeness']['missing'], ['V2'])
 
+    def test_a_web_capture_that_looks_unlike_normal_play_is_scored_but_never_final(self):
+        # snake, 2026-12-08: the capture state enlarged the HUD and hid the help line, so the score was of a screen no player sees.
+        staged = ['body>div#hud:0 "SCORE 3": font-size 48px in the capture, 30px in normal play']
+        result = self.gate(self.post(90), engine=self.engine(), completeness=self.COMPLETE,
+                           presentation=dict(normal_page='index.html', normal_steps=[], differences=staged, same=False))
+        self.assertEqual((result['status'], result['score']), ('pass', 90))       # the score is real and reported
+        self.assertEqual(result['staged'], staged)
+        self.assertFalse(result['final_acceptance'])
+        honest = self.gate(self.post(90), engine=self.engine(), completeness=self.COMPLETE,
+                           presentation=dict(normal_page='index.html', normal_steps=[], differences=[], same=True))
+        self.assertTrue(honest['final_acceptance']); self.assertNotIn('staged', honest)
+
     def test_a_scene_without_a_completeness_account_is_never_final(self):
         result = self.gate(self.post(97), engine=self.engine())
         self.assertFalse(result['final_acceptance']); self.assertTrue(result['preliminary'])

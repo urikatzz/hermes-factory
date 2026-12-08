@@ -84,10 +84,11 @@ class SupervisorTest(ProjectHarness):
     def test_the_repair_limit_grants_one_more_repair_on_a_stronger_model(self):
         self.plan([CODE])
         self.board.complete(self.only('developer')); self.tick()
-        fixers = 0
+        fixers = verifiers = 0
         for _ in range(8):
             ready = [r['profile'] for r in self.board.ready()]
             if ready == ['verifier']:
+                verifiers += 1
                 self.board.complete(self.only('verifier'), verdict='FAIL', findings=['F1|HIGH|src/game.js|the score never increases']); self.tick()
             elif ready == ['fixer']:
                 fixers += 1
@@ -97,6 +98,7 @@ class SupervisorTest(ProjectHarness):
             else:
                 break
         self.assertEqual(fixers, 3)   # the third repair exists only because the supervisor granted it
+        self.assertEqual(verifiers, 3)   # the grant re-judged the last verification; it never ran the verifier again for nothing
         project = self.project()
         self.assertEqual(project['work']['extra_repairs'], 1)
         self.assertEqual(project['escalations']['task-code-repair-fixer']['level'], 1)

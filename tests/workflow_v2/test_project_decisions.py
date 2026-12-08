@@ -79,6 +79,12 @@ class RoutingTests(unittest.TestCase):
         self.assertEqual(route_findings([code], 'developer'), {'fixer': [code]})
         self.assertEqual(route_findings([ART], 'developer'), {'artist': [ART]})
 
+    def test_an_art_finding_on_a_web_stylesheet_or_page_goes_to_the_code_fixer(self):
+        # snake integration, 2026-12-08: the board frame (styles.css) and help line (index.html) went to the artist, the board size to the fixer.
+        css = 'art-reviewer:F7|HIGH|styles.css:54-66|[scene] the board has a grey frame'
+        page = 'art-reviewer:F8|HIGH|index.html:33-36|[scene] an always-on help line under the board'
+        self.assertEqual(route_findings([css, page], 'developer'), {'fixer': [css, page]})
+
     def test_declared_domains_keep_working(self):
         self.assertEqual(list(route_findings(['AC1: fail'], 'developer', ['art'])), ['artist'])
         self.assertEqual(list(route_findings([ART], 'developer', ['audio'])), ['artist', 'sound-designer', 'fixer'])

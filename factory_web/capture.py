@@ -8,6 +8,11 @@ Writes OUT/scene.png, OUT/browser.json and OUT/scene-render.json (factory-scene-
 (product, GPU) and of the screenshot it produced; `layout_sha256` is the capture spec's hash. A web capture has no reference requirement ids to account
 for, so its completeness lists none. Raises CaptureError (the CLI exits 3) when Chrome or Node is missing, the page does not load, or the screenshot is not
 the requested size: no screenshot, no score.
+
+A page with a capture query is also opened without it (normal play, after the spec's `normal_steps`), and the record's `presentation` lists every way the
+capture looks different: an element shown or hidden only in one, a computed style that differs, or the box of an element without text. The capture state
+may set game state (where the pieces are, the HUD numbers); a capture that restyles, resizes or hides the page is scored on a screen no player sees
+(snake, 2026-12-08: a 48px HUD and a hidden help line only in the capture), so the gate never lets it pass.
 """
 from functools import partial
 import hashlib
@@ -15,6 +20,7 @@ import http.server
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import struct
 import subprocess
@@ -30,6 +36,8 @@ CHROMES = ('/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', '/App
 MAX_WAIT_MS = 20000
 ASPECT_TOLERANCE = 0.01   # as factory_art.scene_score: the capture must be framed like the reference
 MAX_STEPS = 40
+BOX_TOLERANCE = 2         # CSS pixels: subpixel layout rounding, never a resized element
+MAX_DIFFERENCES = 30
 
 
 class CaptureError(Exception):
@@ -67,9 +75,41 @@ def find_chrome(explicit=None):
                        'Chrome or Chromium browser', 'FACTORY_CHROME')
 
 
+NODE_MAJOR = 22    # the driver uses Node's built-in WebSocket
+NODE_PLACES = ('/opt/homebrew/bin/node', '/usr/local/bin/node')
+
+
+def node_major(path):
+    """The major version of the Node.js binary at `path`, or None when it does not answer like Node."""
+    try:
+        out = subprocess.run([str(path), '--version'], capture_output=True, text=True, timeout=15).stdout.strip()
+        return int(out.lstrip('v').split('.')[0])
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+
+
+def _runtime_version(path):
+    found = re.search(r'node-(\d+)\.(\d+)\.(\d+)', str(path))
+    return tuple(int(n) for n in found.groups()) if found else (0, 0, 0)
+
+
 def find_node(explicit=None):
-    return _executable([explicit, os.environ.get('FACTORY_NODE'), shutil.which('node'), str(Path.home() / '.local/bin/node'), '/opt/homebrew/bin/node', '/usr/local/bin/node'],
-                       'Node.js (22 or newer)', 'FACTORY_NODE')
+    """A Node.js 22 or newer. An explicit path or $FACTORY_NODE is used as given and refused when older; otherwise the first new enough of
+    node on PATH, the usual install places and the Factory's own runtimes in ~/.hermes/tools, newest first (snake, 2026-12-08: PATH gave
+    Node 20.18, the capture failed, and an agent had to put Node 26 on PATH by hand)."""
+    named = explicit or os.environ.get('FACTORY_NODE')
+    runtimes = sorted((str(p) for p in (Path.home() / '.hermes/tools').glob('node-*/bin/node')), key=_runtime_version, reverse=True)
+    candidates = [named] if named else [shutil.which('node'), str(Path.home() / '.local/bin/node'), *NODE_PLACES, *runtimes]
+    too_old = []
+    for candidate in dict.fromkeys(c for c in candidates if c):
+        if Path(candidate).is_file() and os.access(candidate, os.X_OK):
+            major = node_major(candidate)
+            if major is not None and major >= NODE_MAJOR:
+                return str(candidate)
+            too_old.append(f'{candidate} (Node {major})' if major is not None else candidate)
+    if named:
+        raise CaptureError('environment', f'{named} is not an executable Node.js {NODE_MAJOR} or newer' + (f': {too_old[0]}' if too_old else ''))
+    raise CaptureError('environment', f'no Node.js {NODE_MAJOR} or newer was found (set FACTORY_NODE to its binary)' + (f'; too old: {", ".join(too_old)}' if too_old else ''))
 
 
 def load_spec(project, spec):
@@ -85,7 +125,7 @@ def load_spec(project, spec):
         raise CaptureError('spec', f'the capture spec {path} is not valid JSON: {error}') from error
     if not isinstance(found, dict) or found.get('schema') != SPEC_SCHEMA:
         raise CaptureError('spec', f'the capture spec must be a JSON object with "schema": "{SPEC_SCHEMA}"')
-    unknown = set(found) - {'schema', 'page', 'width', 'height', 'wait_ms', 'steps', 'note'}
+    unknown = set(found) - {'schema', 'page', 'width', 'height', 'wait_ms', 'steps', 'normal_steps', 'note'}
     if unknown:
         raise CaptureError('spec', 'unknown capture spec fields: ' + ', '.join(sorted(unknown)))
     return found, hashlib.sha256(path.read_bytes()).hexdigest()
@@ -133,6 +173,59 @@ def _page(project, page):
     return target.relative_to(project).as_posix() + ('?' + query if query else '')
 
 
+INHERITED = {'font-size', 'font-weight', 'font-family', 'font-style', 'line-height', 'letter-spacing', 'text-transform', 'text-align', 'color'}
+
+
+def compare_layouts(scene, normal):
+    """How the capture presents the page differently from normal play, one line per difference. Game state is not a difference: text (the HUD
+    numbers) and what a canvas draws are not compared, and the box of an element with text may follow that text, so only its style counts. An element
+    hidden or absent in one page speaks for its whole subtree; a style change speaks for the inherited values below it; a box is compared within its
+    parent, so a moved container does not move every child. An animated element counts only for being shown or hidden."""
+    def label(path, item):
+        return path + (' "' + item['text'][:40] + '"' if item.get('text') else '')
+
+    def parent(path):
+        return path.rpartition('>')[0]
+
+    def relative(item, items):
+        outer = items.get(parent(item['path']))
+        box = item['box']
+        return box if outer is None else [box[0] - outer['box'][0], box[1] - outer['box'][1], box[2], box[3]]
+    scene_items, normal_items = {i['path']: i for i in scene}, {i['path']: i for i in normal}
+    differences, gone, restyled = [], [], {}
+    for item in scene:
+        path, other = item['path'], normal_items.get(item['path'])
+        if any(path.startswith(top + '>') for top in gone):
+            continue
+        if other is None or item['shown'] != other['shown']:
+            if other is None and not item['shown']:
+                continue
+            differences.append(label(path, item) + (': shown in the capture, absent in normal play' if other is None else
+                                                     ': shown in the capture, hidden in normal play' if item['shown'] else ': hidden in the capture, shown in normal play'))
+            gone.append(path)
+            continue
+        if not item['shown'] or item.get('animated') or other.get('animated'):
+            continue
+        changed = [k for k in item['style'] if item['style'][k] != other['style'].get(k)]
+        above, up = set(), parent(path)
+        while up:
+            above |= restyled.get(up, set())
+            up = parent(up)
+        own = [k for k in changed if not (k in INHERITED and k in above)]
+        if changed:
+            restyled[path] = set(changed)
+        if own:
+            differences.append(label(path, item) + ': ' + '; '.join(f"{k} {item['style'][k]} in the capture, {other['style'].get(k)} in normal play" for k in own[:4]))
+        elif (not item.get('text') and not other.get('text') and parent(path) not in restyled
+              and any(abs(a - b) > BOX_TOLERANCE for a, b in zip(relative(item, scene_items), relative(other, normal_items)))):
+            differences.append(label(path, item) + f": box {item['box']} in the capture, {other['box']} in normal play (left, top, width, height)")
+    for other in normal:
+        if other['path'] not in scene_items and other['shown'] and not any(other['path'].startswith(top + '>') for top in gone):
+            differences.append(label(other['path'], other) + ': shown in normal play, absent in the capture')
+            gone.append(other['path'])
+    return differences[:MAX_DIFFERENCES]
+
+
 def capture(project, out, spec=None, reference=None, page=None, width=None, height=None, wait_ms=None, steps=None, chrome=None, node=None, timeout=120, command=None):
     """Capture the page; returns the render record (also written to OUT/scene-render.json)."""
     started = time.time()
@@ -156,14 +249,18 @@ def capture(project, out, spec=None, reference=None, page=None, width=None, heig
     if type(wait) is not int or not 0 <= wait <= MAX_WAIT_MS:
         raise CaptureError('spec', f'wait_ms is an integer from 0 to {MAX_WAIT_MS}')
     steps = _steps(steps if steps is not None else found.get('steps', []))
+    normal_steps = _steps(found.get('normal_steps', []))
     page = _page(project, page or found.get('page') or 'index.html')
+    normal_page = page.partition('?')[0] if '?' in page else None     # no query: the capture is normal play itself
     copies = reference_copies(project, reference) if reference else []
     if copies:
         raise CaptureError('integrity', 'the project contains the reference image itself (' + ', '.join(copies[:5]) + '): the game must draw its own screen, '
                                         'so remove the copy; the score compares the game with the approved image, never the image with itself')
     browser, runtime = find_chrome(chrome), find_node(node)
     shot, info_path = out / 'scene.png', out / 'browser.json'
-    for stale in (shot, info_path, out / 'scene-render.json'):
+    normal_shot, normal_info = out / 'normal-play.png', out / 'normal-browser.json'
+    scene_layout, normal_layout = out / 'scene-layout.json', out / 'normal-layout.json'
+    for stale in (shot, info_path, out / 'scene-render.json', normal_shot, normal_info, scene_layout, normal_layout):
         stale.unlink(missing_ok=True)
 
     server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), partial(_Quiet, directory=str(project)))
@@ -186,15 +283,20 @@ def capture(project, out, spec=None, reference=None, page=None, width=None, heig
         else:
             raise CaptureError('browser', 'Chrome did not open its DevTools port within 20 seconds')
         port = active.read_text().split()[0]
-        url = f'http://127.0.0.1:{server.server_address[1]}/{page}'
-        try:
-            done = subprocess.run([runtime, str(DRIVER), '--port', port, '--url', url, '--width', str(width), '--height', str(height), '--wait', str(wait),
-                                   '--steps', json.dumps(steps), '--out', str(shot), '--info', str(info_path), '--timeout', str(timeout * 1000)],
-                                  capture_output=True, text=True, timeout=timeout + 15)
-        except subprocess.TimeoutExpired as error:
-            raise CaptureError('capture', 'the browser capture timed out') from error
-        if done.returncode != 0 or not shot.is_file() or not info_path.is_file():
-            raise CaptureError('capture', (done.stderr or done.stdout or 'the browser capture failed').strip()[-500:])
+
+        def drive(target, run_steps, png, info, layout, what):
+            url = f'http://127.0.0.1:{server.server_address[1]}/{target}'
+            try:
+                done = subprocess.run([runtime, str(DRIVER), '--port', port, '--url', url, '--width', str(width), '--height', str(height), '--wait', str(wait),
+                                       '--steps', json.dumps(run_steps), '--out', str(png), '--info', str(info), '--layout', str(layout), '--timeout', str(timeout * 1000)],
+                                      capture_output=True, text=True, timeout=timeout + 15)
+            except subprocess.TimeoutExpired as error:
+                raise CaptureError('capture', f'the browser capture of {what} timed out') from error
+            if done.returncode != 0 or not png.is_file() or not info.is_file() or not layout.is_file():
+                raise CaptureError('capture', what + ': ' + (done.stderr or done.stdout or 'the browser capture failed').strip()[-500:])
+        drive(page, steps, shot, info_path, scene_layout, 'the capture')
+        if normal_page:
+            drive(normal_page, normal_steps, normal_shot, normal_info, normal_layout, 'normal play (the page without its capture query, after normal_steps)')
     finally:
         server.shutdown()
         server.server_close()
@@ -223,6 +325,11 @@ def capture(project, out, spec=None, reference=None, page=None, width=None, heig
                   duration_seconds=round(time.time() - started, 1))
     if spec_hash:
         record['layout_sha256'] = spec_hash
+    if normal_page:
+        differences = compare_layouts(json.loads(scene_layout.read_text()), json.loads(normal_layout.read_text()))
+        record['presentation'] = dict(normal_page=normal_page, normal_steps=normal_steps, normal_screenshot=str(normal_shot), differences=differences,
+                                      same=not differences, normal_page_errors=list(json.loads(normal_info.read_text()).get('errors') or [])[:10],
+                                      rule='the capture state sets game state only; every difference here is the capture looking unlike normal play')
     if not record['engine']['engine_version']:
         raise CaptureError('capture', 'the browser did not report its version, so the capture cannot be attested')
     (out / 'scene-render.json').write_text(json.dumps(record, indent=2) + '\n')

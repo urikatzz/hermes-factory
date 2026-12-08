@@ -128,6 +128,38 @@ class SceneCompletenessTests(SceneFlow):
         self.assertIn('V2', attempt['differences'][0]['description']); self.assertIn('incomplete', attempt['diagnosis'])
         self.assertFalse(scene_loop.passed(self.document()['scene']))
 
+    # A web capture: the page carries the capture query. snake, 2026-12-08: the capture state enlarged the HUD and hid the help line only in the capture.
+    STAGED = dict(normal_page='index.html', normal_steps=[], same=False,
+                  differences=['body>div#hud:0 "SCORE 3": font-size 48px in the capture, 30px in normal play', 'body>p:2 "Arrow keys": hidden in the capture, shown in normal play'])
+
+    def web(self, presentation):
+        return dict(render_scene='index.html?scene=approved', **({'render_presentation': presentation} if presentation is not None else {}))
+
+    def test_a_web_capture_that_looks_unlike_normal_play_never_passes(self):
+        self.integration_review(self.reach_integration_review(), score=92, tamper=self.web(self.STAGED))
+        self.assertIn('looks unlike normal play', self.terminal()['reason'])          # the reviewer passed a staged screen: refused
+        self.assertIn('font-size 48px in the capture', self.terminal()['reason'])
+        self.assertNotEqual(self.terminal()['phase'], 'delivered')
+
+    def test_a_staged_web_capture_with_a_blocking_finding_fails_and_never_becomes_the_best_result(self):
+        self.integration_review(self.reach_integration_review(), score=92, tamper=self.web(self.STAGED), failing=True)
+        self.assertEqual([r['profile'] for r in self.board.ready()], ['artist'])
+        scene = self.document()['scene']
+        attempt = scene['attempts'][-1]
+        self.assertEqual((attempt['score'], attempt['status'], attempt.get('staged')), (92, 'fail', True))
+        self.assertIn('looks unlike normal play', attempt['differences'][0]['description'])
+        self.assertIn('font-size 48px', attempt['differences'][0]['description'])
+        self.assertIsNone(scene['best'])                                               # never the result a later repair must restore
+        self.assertFalse(scene_loop.passed(scene))
+
+    def test_a_web_capture_never_compared_with_normal_play_cannot_pass(self):
+        self.integration_review(self.reach_integration_review(), score=92, tamper=self.web(None))
+        self.assertIn('never compared with normal play', self.terminal()['reason'])
+
+    def test_a_web_capture_that_looks_like_normal_play_passes(self):
+        self.integration_review(self.reach_integration_review(), score=85, tamper=self.web(dict(self.STAGED, differences=[], same=True)))
+        self.assertEqual(self.document()['terminal']['phase'], 'delivered')
+
     def test_a_render_with_no_engine_attestation_is_refused(self):
         stage = self.reach_integration_review()
         self._stage = stage
@@ -240,6 +272,24 @@ class SceneLoopTests(unittest.TestCase):
         self.assertEqual(scene_loop.check_repair_plan(state, self.plan(new_reason='the door seam shows on the wall render') | dict(assets=['room01-wall-backdrop.png', 'room01-door.png'])), [])
         self.assertTrue(scene_loop.check_repair_plan(state, dict(self.plan(), assets=[])))
 
+    def test_a_second_score_of_an_unchanged_tree_is_not_a_failed_repair_or_a_regression(self):
+        # snake integration, 2026-12-08: the review ran again on the tree that scored 68 and the scorer said 64.
+        state = self.attempt(self.attempt(None, 1, 58), 2, 68)
+        state = scene_loop.record_attempt(state, task_id='t_rescore', score=64, status='fail', screenshot_sha256='e' * 64, differences=DIFFS,
+                                          diagnosis=DIAGNOSIS, assets_sha256={'a.png': '2'})
+        self.assertEqual(scene_loop.check_repair_plan(state, self.plan()), [])          # the last repair gained 10, and its files are in place
+        state = scene_loop.record_attempt(state, task_id='t_worse', score=60, status='fail', screenshot_sha256='f' * 64, differences=DIFFS,
+                                          diagnosis=DIAGNOSIS, assets_sha256={'a.png': '5'})
+        problems = scene_loop.check_repair_plan(state, self.plan())                    # a repair that changed the tree and lost is still both
+        self.assertTrue(any('did not improve (-4)' in p for p in problems)); self.assertTrue(any('restore the best assets' in p for p in problems))
+
+    def test_a_file_the_repairs_own_findings_name_is_not_a_blind_change(self):
+        # snake integration, 2026-12-08: the reviewer's finding named index.html (the help line), the scorer blamed styles.css.
+        state = self.attempt(None, 1, 55)
+        plan = dict(self.plan(), assets=['room01-wall-backdrop.png', 'index.html'])
+        self.assertTrue(any('index.html' in p for p in scene_loop.check_repair_plan(state, plan)))
+        self.assertEqual(scene_loop.check_repair_plan(state, plan, named=['index.html']), [])
+
     def test_an_unsuccessful_repair_cannot_be_repeated_without_a_new_reason(self):
         plan = self.plan()
         state = self.attempt(None, 1, 55)
@@ -290,6 +340,20 @@ class SceneRepairBudgetTests(SceneFlow):
         self.board.complete(self.only('artist'), verdict='DONE', scene_repair_plan=plan); self.tick()
         self.assertEqual(self.document()['work']['step'], 'verifying')
         self.assertEqual(self.document()['scene_pending_repair']['assets'], ['room01-wall-backdrop.png'])
+
+    def test_a_repair_of_findings_that_are_not_about_the_scene_needs_no_scene_plan(self):
+        # snake, 2026-12-08: after a failed scene score the verifier failed on a clipped touch button; the fixer's card asked for a scene plan,
+        # the fixer (rightly) had none, and the repair was rejected twice.
+        self.fail_scene()
+        plan = dict(assets=['room01-wall-backdrop.png'], instructions='paint lighter charcoal panels with seams and rivets', diagnosis_of_previous=DIAGNOSIS)
+        self.board.complete(self.only('artist'), verdict='DONE', scene_repair_plan=plan); self.tick()
+        verifier = next(r for r in self.board.ready() if r['profile'] == 'verifier')
+        self.board.complete(verifier, verdict='FAIL', findings=['F1|HIGH|AC1|src/hud.js:3|the touch button is clipped at 390x844']); self.tick()
+        repair = next(r for r in self.board.ready() if r['kind'] == 'repair')
+        self.assertNotIn('scene_repair_plan', self.board.cards[repair['task_id']]['body'])
+        self.board.complete(repair, verdict='DONE'); self.tick()                         # no scene_repair_plan, and none is needed
+        self.assertEqual(self.document()['work']['step'], 'verifying')
+        self.assertEqual(self.document()['scene_pending_repair']['assets'], ['room01-wall-backdrop.png'])   # the scene repair still awaits its score
 
     def test_an_exhausted_budget_stops_for_a_human_with_the_remaining_differences_and_no_extra_budget(self):
         definition = json.loads(self.conn.execute('SELECT definition FROM factory_workflow_roots').fetchone()[0]); definition['max_repairs'] = 0

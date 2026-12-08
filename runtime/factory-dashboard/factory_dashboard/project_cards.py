@@ -233,15 +233,24 @@ matches the reference's framing (same aspect and resolution, orthographic size f
 --layout art/scene/scene-layout.json --out <your workspace>/scene --required {required}` and look at scene.png with vision_analyze next to the reference. The reviewer captures the scene again independently. Every required requirement must be covered by an object that
 really delivers it: a missing element is reported as missing and the scene cannot be accepted, whatever it scores. Never claim coverage for an asset that does not exist.'''
 
+WEB_VIEWPORTS = '''Screenshots of this web game at a given size: `python3 $HOME/.hermes/factory-skills/worker/web-scene/scripts/web_scene_capture.py --project <the snapshot src_dir>
+--page index.html --width W --height H --out <a folder in your workspace>` lays the page out at exactly W x H (add --steps with a JSON list of the capture spec's key presses
+and waits to reach the state you check). A headless Chrome window is never narrower than 500px: below that, --window-size screenshots a crop of a 500px-wide page, so what
+sits at its right edge looks clipped when it is not. Judge a viewport narrower than 500px only from an exact-size capture like this one.'''
+
 WEB_INTEGRATION_SCENE = '''Visual check (final integration of a web game): this game has no approved reference images, so the mockup of the art plan the human approved is its visual source of truth:
 {mockup} ({width}x{height}). The final review captures the game in a real browser and scores the whole screen against that mockup (pass is 80/100). Make that possible:
 1. Give the game a fixed capture state with the mockup's composition, drawn by the game's own code and assets: a URL query (for example index.html?scene=approved) that only sets the
-   game state (the pieces and where they are, the HUD values the mockup shows) and holds it. It never draws, loads or embeds the mockup image or any copy of it, and normal play without
-   the query is unchanged.
-2. Write art/scene/web-capture.json: {{"schema":"factory-web-capture/v1","page":"index.html?scene=approved","width":{width},"height":{height},"wait_ms":1000,"steps":[]}}
-   (steps are optional key presses such as {{"key":"Space"}} and waits such as {{"wait_ms":300}}). Put art/scene/ on .factory/include.txt.
+   game state (the pieces and where they are, the HUD values the mockup shows) and holds it as a moment of play. It never draws, loads or embeds the mockup image or any copy of it,
+   and it never changes how the page looks: no CSS or code keyed on the query hides, moves, resizes or restyles anything, so every look the mockup needs belongs in normal play.
+   The capture also opens the page without the query (normal play) and lists every way the capture looks different in scene-render.json presentation.differences; a capture
+   that looks unlike normal play never passes, whatever it scores.
+2. Write art/scene/web-capture.json: {{"schema":"factory-web-capture/v1","page":"index.html?scene=approved","width":{width},"height":{height},"wait_ms":1000,"steps":[],"normal_steps":[]}}
+   (steps are optional key presses such as {{"key":"Space"}} and waits such as {{"wait_ms":300}}; normal_steps are the key presses that bring normal play to the status the capture
+   holds, for example past a start screen: [{{"key":"ArrowRight"}},{{"wait_ms":200}}]). Put art/scene/ on .factory/include.txt.
 3. Check your own work: `python3 $HOME/.hermes/factory-skills/worker/web-scene/scripts/web_scene_capture.py --project PROJECT_DIR --reference {mockup} --out PROJECT_DIR/.factory/tmp/scene`,
-   then open scene.png with vision_analyze next to the mockup and fix what differs in how the game draws itself (colours, proportions, layout, HUD), never by copying the mockup.'''
+   fix every entry of presentation.differences, then open scene.png with vision_analyze next to the mockup and fix what differs in how the game draws itself (colours, proportions,
+   layout, HUD) in normal play, never by copying the mockup.'''
 
 WEB_SCENE_GATE = '''Full-scene similarity gate (mandatory, blocking, pass is 80/100). This web game has no approved reference images, so the mockup of the art plan the human approved
 is its visual source of truth: {mockup}. Score the WHOLE game screen against the WHOLE mockup, never one asset.
@@ -250,6 +259,9 @@ is its visual source of truth: {mockup}. Score the WHOLE game screen against the
    mockup's size, and writes scene.png and scene-render.json with the browser's own attestation. If the game needs a build step, build it in the copy first. If the capture exits 3, no
    scene exists: finish CHANGES_REQUIRED with a HIGH finding on art/scene/web-capture.json (the capture's stage and message; stage integrity is a BLOCKER on the copied file) and score nothing. Every entry in scene-render.json
    engine.page_errors is a finding for the developer. Read the capture page's code: a page that draws, loads or embeds the mockup image (or a copy of it) is a BLOCKER finding.
+   scene-render.json presentation compares the capture with normal play (normal-play.png is what players see): when presentation.differences is not empty, the capture looks
+   unlike the game, so report one HIGH [scene] finding naming them (path = the file with the capture-only rule, responsible: the capture state, repair: set only game state) and
+   finish CHANGES_REQUIRED whatever the score.
 2. Run `python3 $HOME/.hermes/factory-skills/worker/art-review/scripts/scene_score.py --reference {mockup} --screenshot "$HERMES_KANBAN_WORKSPACE/scene/scene.png"
    --render-record "$HERMES_KANBAN_WORKSPACE/scene/scene-render.json" --out scene-similarity.json --assets <every file that draws the screen: image files and the source files that render the board, pieces and HUD, comma separated>` and retain
    scene-similarity.json, scene-render.json, the screenshot and scene-compared.png. Never estimate or invent the score. Exit 3 (blocked: no browser render, bad framing, no credential)
@@ -258,7 +270,8 @@ is its visual source of truth: {mockup}. Score the WHOLE game screen against the
    scores at least 80 against the approved mockup", expected ">= 80", observed the score, outcome pass or fail. Below 80: verdict CHANGES_REQUIRED with a HIGH finding per ranked
    difference from scene-similarity.json, formatted `[scene] <impact>/5 <aspect>: <description> | responsible: <file> | repair: <instruction>`, path = the file that produces it (an
    asset, or the source file that draws it). Add your own diagnosis of why the whole screen falls short and say what already matches and must be preserved. Repair the cause, never
-   the score. A difference that comes only from the capture state (piece positions or counts, HUD numbers) is fixed in the capture state, not in normal play. {brief}'''
+   the score. A difference that comes only from the capture state (piece positions or counts, HUD numbers) is fixed in the capture state, not in normal play. A difference in how
+   the page looks (sizes, hidden or extra text, layout, colours) is fixed in normal play: never advise hiding, resizing or restyling anything only in the capture. {brief}'''
 
 NO_VISUAL_JUDGEMENT = '''Do not judge how an art asset looks: its style, texture, palette, composition, level of detail or likeness to a reference. That is judged once, by the final art review of the complete game, and your opinion of it is never a finding at any severity. Review only technical correctness:
 code, data, file validity, import settings, security and what the task requires functionally (for an asset: that it exists, loads, has the required size, coverage and opacity). A technical defect in an asset file (corrupt, wrong size, wrong import) is still a finding.'''

@@ -88,7 +88,13 @@ def normalize_handoff(task, run, expected_stage):
         return invalid('A planning stage must attach the plan it wrote (kanban_complete artifacts)')
     retained = expected_stage.get('retained_artifacts')
     if retained is not None and any(path not in retained for path in artifacts):
-        return invalid('Artifact is not a retained completion attachment: list only files you attached in this run')
+        if kind not in ('implement', 'repair'):
+            return invalid('Artifact is not a retained completion attachment: list only files you attached in this run')
+        # A writer works in PROJECT_DIR, a workspace the kanban keeps no attachments from, and no gate reads a writer's artifacts: its evidence is
+        # its metadata and the project files its readers check. A file it lists anyway is noted, never a reason to redo the stage (snake,
+        # 2026-12-08: the game-shell fixer and the integration artist each cost a retry run for listing a report they wrote in the project).
+        metadata['unretained_artifacts'] = [p for p in artifacts if p not in retained][:20]
+        artifacts = metadata['artifacts'] = [p for p in artifacts if p in retained]
     raw = metadata.get('findings') or []
     if not isinstance(raw,list):
         raw = [raw]

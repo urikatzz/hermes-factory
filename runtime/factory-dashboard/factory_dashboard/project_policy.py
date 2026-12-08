@@ -206,8 +206,11 @@ def task_text(task):
     return (task.get('title') or '') + ': ' + (task.get('description') or '')
 
 
+# A web page's stylesheet and markup are code: an art finding on them is a code change, made by the fixer with the rest of the look's code
+# (snake integration, 2026-12-08: board size went to the fixer in game.js and the board frame to the artist in styles.css, one change split
+# across two agents; an earlier artist CSS repair broke six layout cases).
 CODE_SUFFIXES = ('.cs', '.py', '.js', '.mjs', '.ts', '.tsx', '.jsx', '.go', '.rs', '.java', '.kt', '.swift', '.c', '.cc', '.cpp', '.h', '.hpp',
-                 '.gd', '.lua', '.shader', '.hlsl', '.asmdef', '.yaml', '.yml', '.sh')
+                 '.gd', '.lua', '.shader', '.hlsl', '.asmdef', '.yaml', '.yml', '.sh', '.css', '.scss', '.less', '.html', '.htm')
 
 
 ART_SUFFIXES = ('.png', '.jpg', '.jpeg', '.webp', '.tga', '.psd', '.exr', '.bmp', '.gif', '.svg', '.aseprite')

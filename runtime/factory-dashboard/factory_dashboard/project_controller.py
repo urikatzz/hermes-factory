@@ -11,7 +11,7 @@ import re
 import time
 
 from .model_policy import ConfigurationError
-from .project_cards import (QA_TESTER, INTEGRATION_QA, ART_PLAN, ART_MOCKUP, ROLE_FINDINGS, APPROVED_COMPARISON, APPROVED_REFERENCES, INSPECTION, REFERENCE_AUDIT, VISUAL_TRACE, ARCHITECT, COMPARISON, CONFLICT_CHECK, DIRECTOR, PLAN_CORRECTION, PLAN_CORRECTION_REVIEW, ART_FIT, ART_NO_INTERMEDIATE_REVIEW, ART_SHEETS, ART_SIZING, SOURCE_IS_YOURS, BLOCKED_NEEDS_EVIDENCE, INTEGRATION_SCENE, WEB_INTEGRATION_SCENE, WEB_SCENE_GATE, VERIFIER_NO_STYLE_JUDGEMENT, NO_VISUAL_JUDGEMENT, OWNED_CHECK, SCENE_GATE, CONTINUES, INSPECT_PATHS, PLAN_BLOCKED, PLAN_FINDING, STYLE_CHANGED, SUPERSEDED, WRITER_GATES,
+from .project_cards import (QA_TESTER, INTEGRATION_QA, ART_PLAN, ART_MOCKUP, ROLE_FINDINGS, APPROVED_COMPARISON, APPROVED_REFERENCES, INSPECTION, REFERENCE_AUDIT, VISUAL_TRACE, ARCHITECT, COMPARISON, CONFLICT_CHECK, DIRECTOR, PLAN_CORRECTION, PLAN_CORRECTION_REVIEW, ART_FIT, ART_NO_INTERMEDIATE_REVIEW, ART_SHEETS, ART_SIZING, SOURCE_IS_YOURS, BLOCKED_NEEDS_EVIDENCE, INTEGRATION_SCENE, WEB_INTEGRATION_SCENE, WEB_SCENE_GATE, WEB_VIEWPORTS, VERIFIER_NO_STYLE_JUDGEMENT, NO_VISUAL_JUDGEMENT, OWNED_CHECK, SCENE_GATE, CONTINUES, INSPECT_PATHS, PLAN_BLOCKED, PLAN_FINDING, STYLE_CHANGED, SUPERSEDED, WRITER_GATES,
                             PLAN_REVIEW, REPLAN, RESOLVE, RETRO, SCOPE, SPEC_CONSTRAINTS, TOOL_INCIDENTS, VERIFY, INTEGRATION_GOAL, project_card)
 from .project_decisions import (MAX_STAGE_RETRIES, constraint_view, constraints_of, normalize_decisions, preserved_conflict, record_applied, relevant_constraints,
                                 validate_plan_constraints, validate_spec_conflicts)
@@ -20,7 +20,7 @@ from . import improvements
 from . import model_ladder
 from . import project_supervisor as supervisor
 from . import scene_loop
-from .project_evidence import dedupe_artifacts, plan_evidence, retained_json, validate_comparison, validate_scene_similarity
+from .project_evidence import dedupe_artifacts, plan_evidence, retained_json, validate_comparison, validate_scene_similarity, staged_difference
 from . import project_references as refs
 from .project_migration import migrate_project
 from .project_policy import (CODE_REVIEWER, unity_project, web_project, MAX_ORCHESTRATION_RECOVERIES, MAX_PLAN_CORRECTIONS, MAX_REPLANS, blocking_findings, declared_domains, budget_used, finding_id,
@@ -898,7 +898,8 @@ class ProjectController:
             repair = work['step'] == 'repairing'
             profile = work['repairs'][0] if repair else task['owner']
             key = prefix + ('-repair-' + profile if repair else '-implement')
-            instructions = ('Repair only the supplied findings. Preserve director intent and completed task outputs. '
+            instructions = ('Repair only the supplied findings, and any gate your repair breaks: that breakage is part of this repair. '   # snake integration artist, 2026-12-08: BLOCKED on a layout case its own CSS broke
+                            'Preserve director intent and completed task outputs. '
                             'Do not change the approved plan to make a mismatch pass. ' if repair else '')
             instructions += 'Read every inherited plan and the TASK. Decide how to deliver it and how to show it works. Use the relevant production skill for assets. '
             instructions += 'Integrate required art and audio outputs; run applicable checks and rebuild the cumulative project manifest.'
@@ -928,7 +929,10 @@ class ProjectController:
                 mockup = self._web_mockup(project, context)
                 if mockup:
                     instructions += '\n' + WEB_INTEGRATION_SCENE.format(mockup=mockup['path'], width=mockup['width'], height=mockup['height'])
-            if repair and project.get('scene'):
+            # A scene repair answers the scene score with a plan; a repair of other findings (snake, 2026-12-08: a verifier finding on a touch
+            # button) has no scene to diagnose, and asking it for a plan only got the card rejected twice.
+            scene_repair = bool(repair and project.get('scene') and any('[scene]' in str(f) for f in blocking))
+            if scene_repair:
                 instructions += '\n' + scene_loop.brief(project['scene']) + (
                     '\nRecord your plan in metadata.scene_repair_plan {"assets":[files you change],"instructions":"what you change","diagnosis_of_previous":"why the previous attempt scored below 80",'
                     '"new_reason":"only if you repeat an earlier repair or change an asset the scorer did not blame","reconsidered":true when the last score did not improve,"restore_best":true when you restored the best result first}.')
@@ -951,7 +955,7 @@ class ProjectController:
             # The audited attempt's own changes are not its starting point: it owns what the findings name and what the attempts before it changed.
             audited = list(dict.fromkeys([*assigned, *self._earlier_attempt_files(conn, root, key, cycle, exclude=row['task_id'])])) if assigned else []
             self._audit_start_check(conn, root, project, work, row, result, audited, repair)
-            self._check_scene_repair(project, result, repair)
+            self._check_scene_repair(project, result, scene_repair, owned_paths(blocking))
             work.update(writer_key=key, writer_task=row['task_id'], manifest=result.metadata['manifest_sha12'])
             if repair:
                 work['repairs'].pop(0)
@@ -967,7 +971,8 @@ class ProjectController:
         inputs = list(dict.fromkeys([*self._inputs(project), *work['writer_inputs'], work['writer_task']]))
         # Verification is a prerequisite, not a parallel member of the review panel.
         node = self._node(conn, root, definition, context, project, prefix + '-verify', 'verify', 'verifier',
-                          VERIFY + '\n' + VERIFIER_NO_STYLE_JUDGEMENT + '\n' + WRITER_GATES + '\n' + TOOL_INCIDENTS + '\n' + SPEC_CONSTRAINTS + '\n' + PLAN_FINDING + self._style_note(conn, project),
+                          VERIFY + '\n' + VERIFIER_NO_STYLE_JUDGEMENT + '\n' + WRITER_GATES + '\n' + TOOL_INCIDENTS + '\n' + SPEC_CONSTRAINTS + '\n' + PLAN_FINDING + self._style_note(conn, project)
+                          + self._web_viewports(context),
                           inputs, task=task, cycle=cycle)
         if not node:
             return False
@@ -1004,6 +1009,7 @@ class ProjectController:
                     instructions += '\n' + SCENE_GATE.format(brief=scene_loop.brief(project.get('scene')), required=','.join(r['id'] for r in refs.required_requirements(project['reference_records'])))
             if profile == 'qa-tester':
                 instructions += '\n' + QA_TESTER
+            instructions += self._web_viewports(context)
             selected = next((r.instructions for r in definition.reviewers if r.profile == profile), '')
             instructions += '\n' + selected
             node = self._node(conn, root, definition, context, project, prefix + '-' + profile, 'review', profile, instructions,
@@ -1149,8 +1155,14 @@ class ProjectController:
             return True
         if decision.decision == 'repair':
             # Only readers that reported a failure ask for repair domains; a passing verifier's leftover domain must not summon an agent.
-            domains = [d for reader in readers if reader.metadata.get('verdict') not in ('PASS', 'NO_BLOCKING_FINDINGS')
-                       for d in declared_domains(reader.metadata.get('repair_domains'))]
+            declared = [d for reader in readers if reader.metadata.get('verdict') not in ('PASS', 'NO_BLOCKING_FINDINGS')
+                        for d in declared_domains(reader.metadata.get('repair_domains'))]
+            domains = [d for d in declared if d in ('code', 'art', 'audio')]
+            if len(domains) < len(declared):
+                # A domain no repair agent has is ignored, in the log: every finding still goes to who can act on it. Stopping the run here
+                # blamed the last stage (snake integration, 2026-12-08: a code reviewer wrote "harness", and the art review ran again for it).
+                project.setdefault('orchestration_log', []).append(dict(kind='repair_domains_ignored', task=task['id'], cycle=work['cycle'],
+                                                                       domains=sorted({d for d in declared if d not in domains}), at=int(time.time())))
             integration = task['id'] == 'integration'
             # A finding about an asset file goes to the agent that produces that kind of asset, when the project has one.
             producers = {t['owner'] for t in project['tasks']} & {'artist', 'sound-designer'}
@@ -1382,18 +1394,25 @@ class ProjectController:
                 return '\n' + STYLE_CHANGED.format(id=done['id'])
         return ''
 
-    def _check_scene_repair(self, project, result, repair):
-        """With a scored scene history, a repair must carry its diagnosis and plan, and must not be a blind or repeated one. Rejected otherwise (the stage fails, budget unchanged)."""
+    def _check_scene_repair(self, project, result, repair, named=()):
+        """With a scored scene history, a repair of scene findings must carry its diagnosis and plan, and must not be a blind or repeated one. Rejected otherwise
+        (the stage fails, budget unchanged). `repair`: this repair answers [scene] findings; `named`: the files its findings name."""
         scene = project.get('scene')
         if not repair or not scene or not scene.get('attempts') or scene['attempts'][-1]['status'] != 'fail':
             return
         plan = result.metadata.get('scene_repair_plan')
         if not isinstance(plan, dict):
             raise ConfigurationError('A repair after a failed full-scene score must record metadata.scene_repair_plan with its diagnosis')
-        problems = scene_loop.check_repair_plan(scene, plan)
+        problems = scene_loop.check_repair_plan(scene, plan, named)
         if problems:
             raise ConfigurationError('Scene repair rejected: ' + '; '.join(problems))
         project['scene_pending_repair'] = dict(signature=scene_loop.signature(plan['assets'], plan.get('instructions')), assets=list(plan['assets']), instructions=str(plan.get('instructions', ''))[:500])
+
+    @staticmethod
+    def _web_viewports(context):
+        """How a reader of a web game screenshots it at a given size. Headless Chrome never makes a window narrower than 500px, so a 390px
+        screenshot was a crop of a 500px page (snake, 2026-12-08: a false "touch button clipped at 390x844" HIGH finding and a repair cycle)."""
+        return '\n' + WEB_VIEWPORTS if web_project(context.get('project_dir')) else ''
 
     @staticmethod
     def _web_mockup(project, context):
@@ -1416,9 +1435,13 @@ class ProjectController:
             differences = [dict(aspect='missing_detail', description='required elements are not in the scene: ' + ', '.join(incomplete), impact=5, responsible='scene settings',
                                 repair='build the missing required elements into the scene: ' + ', '.join(incomplete))] + differences
             diagnosis = (diagnosis + ' ' if diagnosis else '') + 'The scene is incomplete: it is missing ' + ', '.join(incomplete) + ', so it cannot be accepted.'
-        project['scene'] = scene_loop.record_attempt(project.get('scene'), task_id=row['task_id'], score=record['score'], status='fail' if incomplete else record['status'],
+        staged = record.get('staged') or []
+        if staged:    # the capture looked unlike normal play: its score is not of the game, so it fails and is never the best result to restore
+            differences = [staged_difference(staged)] + differences
+            diagnosis = (diagnosis + ' ' if diagnosis else '') + 'The capture looks unlike normal play, so this score does not count.'
+        project['scene'] = scene_loop.record_attempt(project.get('scene'), task_id=row['task_id'], score=record['score'], status='fail' if incomplete or staged else record['status'],
                                                      screenshot_sha256=record['screenshot'].get('sha256'), differences=differences, diagnosis=diagnosis,
-                                                     assets_sha256=hashes, repair=project.pop('scene_pending_repair', None), snapshot=work.get('snapshot'))
+                                                     assets_sha256=hashes, repair=project.pop('scene_pending_repair', None), snapshot=work.get('snapshot'), staged=bool(staged))
 
     def _earlier_attempt_files(self, conn, root, key, cycle, exclude=None):
         """The files the attempts of this same stage reported changing, except the attempt `exclude`. A retry starts on the tree they left, so
@@ -1767,7 +1790,9 @@ class ProjectController:
             escalate = {prefix + '-repair-' + p: used + 1 for p in {'fixer', 'artist', 'sound-designer', task['owner']}}
             if used >= 1:
                 escalate[prefix + '-verify'] = 1   # the second extension also re-checks with a stronger verifier
-            return dict(action='extra_repairs', decisions={'extra_repairs': 1}, escalate=escalate,
+            # reevaluate: the gate judges the verification and reviews it already has again, now with the larger budget. Only the budget
+            # changed, so re-running them would only repeat work (snake integration, 2026-12-08: the verifier and four reviewers ran again).
+            return dict(action='extra_repairs', decisions={'extra_repairs': 1}, escalate=escalate, reevaluate=True,
                         note='The repair budget ran out with findings left. One more repair runs on a stronger model: fix the root cause of each remaining '
                              'finding, not its symptom, and never reduce what the task must deliver.')
         if step == 'judgment':
@@ -1829,11 +1854,15 @@ class ProjectController:
 
     @staticmethod
     def _drop_escalations(project, task_id):
-        """A task passed: its stronger models and its AI guidance end with it."""
+        """A task passed: its stronger models, its AI guidance and the notes of the resumes that brought the stopped work back end with it.
+        A resume note is about the stopped stage ("your note is on its next card"); kept, it sat on every later card of every task (snake,
+        2026-12-08: a note about a replan was still on gate-integration's cards hours later, and workers had to reason it away)."""
         book = project.get('escalations') or {}
         for key in [k for k, v in book.items() if v.get('task') == task_id]:
             del book[key]
         (project.get('task_guidance') or {}).pop(task_id, None)
+        project.pop('recovery_note', None)
+        project.pop('supervisor_note', None)
 
     @staticmethod
     def _keep_passed_tasks(project, tasks):

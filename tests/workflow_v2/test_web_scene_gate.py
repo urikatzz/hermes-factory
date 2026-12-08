@@ -70,7 +70,8 @@ class WebSceneFlow(unittest.TestCase):
         render = dict(schema='factory-scene-render/v1', renderer='chrome-headless', command=['web_scene_capture.py', '--project', 'src'], exit_code=0, scene='index.html?scene=approved',
                       project_dir=self.temp.name, screenshot='scene.png', screenshot_sha256=digest, width=1280, height=720, captured_at=1,
                       engine=dict(screenshot_sha256=digest, graphics_device='ANGLE (Apple, Apple M1 Max)', engine_version='Chrome/158.0.8127.108', page_errors=[]),
-                      completeness=dict(required=[], missing=[], complete=True))
+                      completeness=dict(required=[], missing=[], complete=True),
+                      presentation=dict(normal_page='index.html', normal_steps=[], normal_screenshot='normal-play.png', differences=[], same=True))   # looks like normal play
         similarity = dict(schema='factory-scene-similarity/v1', model='m', threshold=80, reference=dict(path=director['mockup'], sha256=reference_sha or hashlib.sha256(Path(director['mockup']).read_bytes()).hexdigest()),
                           screenshot=dict(path=str(shot), sha256=digest), score=score, differences=[] if passing else DIFFS, diagnosis='' if passing else DIAGNOSIS,
                           status='pass' if passing else 'fail', problems=[])
@@ -96,20 +97,38 @@ class WebSceneCardTests(WebSceneFlow):
         self.web()
         card = self.board.cards[self.reach_integration()['task_id']]['body']
         for text in ('Visual check (final integration of a web game)', self.mockup(), '(1280x720)', 'art/scene/web-capture.json', '"width":1280,"height":720',
-                     'web_scene_capture.py --project PROJECT_DIR', 'never by copying the mockup', 'never draws, loads or embeds the mockup image'):
+                     'web_scene_capture.py --project PROJECT_DIR', 'never by copying the mockup', 'never draws, loads or embeds the mockup image',
+                     'it never changes how the page looks', '"normal_steps":[]', 'fix every entry of presentation.differences'):
             self.assertIn(text, card)
 
     def test_the_final_art_reviewer_scores_the_web_game_against_the_approved_mockup(self):
         self.web()
         card = self.board.cards[self.reach_integration_review()['task_id']]['body']
         for text in ('Full-scene similarity gate', 'the mockup of the art plan the human approved', 'web_scene_capture.py --project <src_dir>', '--reference ' + self.mockup() + ' --out',
-                     'scene_score.py --reference ' + self.mockup(), 'never trust the writer', 'Never estimate or invent the score', 'mode "rendered_in_engine"', 'page_errors'):
+                     'scene_score.py --reference ' + self.mockup(), 'never trust the writer', 'Never estimate or invent the score', 'mode "rendered_in_engine"', 'page_errors',
+                     'when presentation.differences is not empty', 'never advise hiding, resizing or restyling anything only in the capture'):
             self.assertIn(text, card)
         self.assertNotIn('unity_scene_capture.py', card)
 
     def test_a_game_that_is_not_a_web_page_gets_no_mockup_gate(self):
         card = self.board.cards[self.reach_integration()['task_id']]['body']     # no index.html: not a browser game
         self.assertNotIn('Visual check (final integration of a web game)', card)
+        self.board.complete(self.only('developer')); self.tick()
+        self.assertNotIn('never narrower than 500px', self.board.cards[self.only('verifier')['task_id']]['body'])
+
+    def test_every_reader_of_a_web_game_screenshots_a_size_exactly_never_through_a_narrow_window(self):
+        # snake, 2026-12-08: a 390px headless Chrome window was 500px wide, and its crop gave a false "button clipped" HIGH finding.
+        self.web()
+        self.board.complete(self.reach_integration()); self.tick()
+        verifier = self.only('verifier')
+        readers = [verifier]
+        self.board.complete(verifier); self.tick()
+        readers += self.board.ready()
+        self.assertTrue({'verifier', 'code-reviewer', 'art-reviewer'} <= {r['profile'] for r in readers}, [r['profile'] for r in readers])
+        for row in readers:
+            card = self.board.cards[row['task_id']]['body']
+            for text in ('web_scene_capture.py --project <the snapshot src_dir>', '--page index.html --width W --height H', 'never narrower than 500px', '--steps'):
+                self.assertIn(text, card, row['profile'])
 
 
 class WebSceneGateTests(WebSceneFlow):

@@ -25,11 +25,16 @@ def main():
     parser.add_argument('--height', type=int)
     parser.add_argument('--wait-ms', type=int, help='milliseconds to wait after the page loads (default 1500)')
     parser.add_argument('--chrome', help='Chrome or Chromium binary (default: $FACTORY_CHROME, then the installed Google Chrome)')
-    parser.add_argument('--node', help='Node.js 22+ binary (default: $FACTORY_NODE, then node on PATH)')
+    parser.add_argument('--node', help='Node.js 22+ binary (default: $FACTORY_NODE, else the first Node 22+ on PATH, in the usual places or in ~/.hermes/tools)')
     parser.add_argument('--timeout', type=int, default=120)
+    parser.add_argument('--steps', help='JSON list of steps to run before the screenshot, as in the spec: key presses and waits (default: the spec\'s steps)')
     args = parser.parse_args()
     try:
-        record = capture(args.project, args.out, args.spec, args.reference, args.page, args.width, args.height, args.wait_ms, None, args.chrome, args.node,
+        try:
+            steps = None if args.steps is None else json.loads(args.steps)
+        except ValueError:
+            raise CaptureError('spec', '--steps is not valid JSON: give a list of steps such as key presses and waits')
+        record = capture(args.project, args.out, args.spec, args.reference, args.page, args.width, args.height, args.wait_ms, steps, args.chrome, args.node,
                          args.timeout, command=[Path(sys.argv[0]).name, *sys.argv[1:]])
     except CaptureError as error:
         print(json.dumps(dict(captured=False, stage=error.stage, error=str(error))))

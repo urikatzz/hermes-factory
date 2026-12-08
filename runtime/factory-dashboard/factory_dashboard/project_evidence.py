@@ -61,6 +61,23 @@ def plan_evidence(profile, task_id, metadata):
 SIMILARITY_THRESHOLD = 80
 
 
+MAX_EVIDENCE_BYTES = 64 << 20
+
+
+def same_bytes(reference, artifacts):
+    """The retained attachments whose bytes equal the file at `reference` (a regular file, never a link), else []. Only compared, never kept."""
+    def digest(path):
+        path = Path(path)
+        try:
+            if path.is_symlink() or not path.is_file() or path.stat().st_size > MAX_EVIDENCE_BYTES:
+                return None
+            return hashlib.sha256(path.read_bytes()).hexdigest()
+        except OSError:
+            return None
+    wanted = digest(reference)
+    return [p for p in artifacts if wanted and digest(p) == wanted] if wanted else []
+
+
 def validate_comparison(profile, result, plans, integration, approved=False):
     """A linter success is never perceptual approval. Missing evidence stops the run."""
     if profile != 'art-reviewer':
@@ -80,14 +97,30 @@ def validate_comparison(profile, result, plans, integration, approved=False):
     evidence = record['evidence']
     if not isinstance(evidence, list) or not evidence or any(not isinstance(p, str) or not p.strip() for p in evidence):
         raise ConfigurationError('Comparison evidence must be retained attachments')
+    if not approved and plan.get('mockup'):
+        # Without approved reference images the mockup the human approved with the art plan is what the capture is compared with (the web
+        # scene gate). Naming it is natural and it never counts as evidence (snake integration, 2026-12-08: the review was rejected twice for
+        # naming it). With approved references it stays refused: there a mockup the Factory made is never the target.
+        evidence = [p for p in evidence if p != plan['mockup']]
+        if not evidence:
+            raise ConfigurationError('Comparison evidence must be retained attachments of this review; the approved mockup is the reference, not evidence')
     retained = []
     for reference in evidence:
         # Scratch completion moves artifacts, but cannot rewrite paths inside JSON.
         name = Path(reference).name
         pattern = re.escape(Path(name).stem) + r'(?:_[0-9]+)?' + re.escape(Path(name).suffix)
         matches = [p for p in result.metadata['artifacts'] if p == reference or re.fullmatch(pattern, Path(p).name)]
-        if len(matches) != 1 or re.fullmatch(r'comparison(?:_[0-9]+)?\.json', Path(matches[0]).name):
-            raise ConfigurationError('Comparison evidence must identify an unambiguous retained attachment')
+        if not matches:
+            # A copy attached under another name is the same evidence (snake integration, 2026-12-08: the capture scene/scene.png was
+            # attached as scene-final.png, and the review was stopped and run again on a stronger model).
+            matches = same_bytes(reference, result.metadata['artifacts'])[:1]
+        if not matches:
+            raise ConfigurationError('Comparison evidence ' + reference + ' is not a retained attachment of this review: list the attached file itself ('
+                                     + ', '.join(Path(p).name for p in result.metadata['artifacts']) + ')')
+        if len(matches) > 1:
+            raise ConfigurationError('Comparison evidence ' + reference + ' matches several retained attachments (' + ', '.join(Path(p).name for p in matches) + '): list exactly one')
+        if re.fullmatch(r'comparison(?:_[0-9]+)?\.json', Path(matches[0]).name):
+            raise ConfigurationError('Comparison evidence ' + reference + ' is the comparison record itself: list the images you compared')
         retained.append(matches[0])
     evidence = retained
     record['evidence'] = retained
@@ -148,6 +181,15 @@ def validate_scene_similarity(result, references, required=()):
     engine = render.get('engine')
     if not isinstance(engine, dict) or engine.get('screenshot_sha256') != digest or not str(engine.get('graphics_device', '')).strip() or not str(engine.get('engine_version', '')).strip():
         raise ConfigurationError('The scene render carries no engine attestation: only a capture made by the game engine is accepted')
+    # A web capture state may set game state only. The capture tool opens the page again without its query (normal play) and lists every way the
+    # capture looks different; a score of a screen no player sees never passes (snake, 2026-12-08: a 48px HUD and a hidden help line only in the capture).
+    staged = []
+    if '?' in str(render.get('scene', '')):
+        shown = render.get('presentation')
+        if not isinstance(shown, dict) or not isinstance(shown.get('differences'), list):
+            staged = ['the capture was never compared with normal play: capture it again with the current web_scene_capture.py']
+        else:
+            staged = [str(d)[:300] for d in shown['differences']][:10]
     done = render.get('completeness')
     if required:
         if not isinstance(done, dict) or not set(required) <= set(done.get('required', [])) or not isinstance(done.get('missing'), list):
@@ -155,9 +197,12 @@ def validate_scene_similarity(result, references, required=()):
     incomplete = list(done.get('missing', [])) if isinstance(done, dict) else []
     if status == 'pass' and incomplete:
         status = 'incomplete'
-    if status in ('fail', 'incomplete'):
+    if status == 'pass' and staged:
+        status = 'staged'
+    if status in ('fail', 'incomplete', 'staged'):
         diffs = record['differences'] or ([dict(aspect='missing_detail', description='required elements are not in the scene: ' + ', '.join(incomplete), impact=5, responsible='scene settings',
-                                                repair='build the missing required elements into the scene: ' + ', '.join(incomplete))] if incomplete else [])
+                                                repair='build the missing required elements into the scene: ' + ', '.join(incomplete))] if incomplete else []) or (
+                [staged_difference(staged)] if staged else [])
         ok = (isinstance(diffs, list) and diffs and all(isinstance(d, dict) and type(d.get('impact')) is int and 1 <= d['impact'] <= 5
                                                           and all(isinstance(d.get(k), str) and d[k].strip() for k in ('aspect', 'description', 'responsible', 'repair')) for d in diffs)
               and all(diffs[i]['impact'] >= diffs[i + 1]['impact'] for i in range(len(diffs) - 1)))
@@ -165,6 +210,18 @@ def validate_scene_similarity(result, references, required=()):
             raise ConfigurationError('A failing scene score needs a ranked list of differences and a diagnosis')
         blocking = [f for f in result.metadata.get('findings', []) if is_blocking(f)]
         if not blocking or result.metadata['verdict'] != 'CHANGES_REQUIRED':
+            if staged:
+                raise ConfigurationError('The capture looks unlike normal play, so its score cannot pass: report a blocking [scene] finding on the capture state '
+                                         'and CHANGES_REQUIRED (' + '; '.join(staged[:3]) + ')')
             raise ConfigurationError('A scene score below 80, or a scene that still misses required elements (' + ', '.join(incomplete) + '), requires a blocking finding and CHANGES_REQUIRED')
+    if staged:
+        record = dict(record, staged=staged)
     return record, render, incomplete
+
+
+def staged_difference(staged):
+    """The top difference of a capture that looks unlike normal play: its score is of a screen no player sees."""
+    return dict(aspect='composition', impact=5, responsible='the capture state (CSS or code keyed on the capture query)',
+                description='the capture looks unlike normal play, so its score is not of what players see: ' + '; '.join(staged[:4]),
+                repair='make the capture state set only game state (where the pieces are, the HUD numbers); every look the approved image needs belongs in normal play')
 
