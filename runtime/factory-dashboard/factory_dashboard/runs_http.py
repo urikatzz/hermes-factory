@@ -11,11 +11,18 @@ def route_runs(handler, path):
     if handler.command == 'GET':
         if parts == ['api', 'runs']:
             return handler._send(200, runs.overview())
+        if parts == ['api', 'runs', 'factory', 'health']:
+            return handler._send(200, runs.factory_health())
         if len(parts) == 3 and parts[:2] == ['api', 'runs']:
             return handler._send(200, runs.board(parts[2]))
         if len(parts) == 4 and parts[:2] == ['api', 'runs'] and parts[3] == 'mockup':
             data, kind = runs.mockup(parts[2])
             return handler._send(200, data, kind)
+    elif handler.command == 'POST' and parts == ['api', 'runs', 'factory', 'improvements']:
+        body = handler._body()  # same local-origin and token protection as every other mutation
+        if set(body) - {'key', 'status', 'note'} or not isinstance(body.get('note', ''), str):
+            raise RequestError(400, 'An improvement decision takes only key, status and note')
+        return handler._send(200, runs.mark_improvement(body.get('key'), body.get('status'), body.get('note', '')))
     elif handler.command == 'POST' and len(parts) == 4 and parts[:2] == ['api', 'runs'] and parts[3] == 'recover':
         body = handler._body()  # same local-origin and token protection as every other mutation
         if set(body) - {'action', 'note', 'task', 'count'}:

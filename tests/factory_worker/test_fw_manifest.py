@@ -167,9 +167,19 @@ class OwnedStartCheckTests(unittest.TestCase):
         code, out, _ = self.check('--owned', 'Assets/wall.png')
         self.assertEqual((code, out['ok'], out['missing']), (4, False, ['Assets/wall.png']))
 
+    def test_a_file_the_repair_must_create_can_be_owned_and_accepts_nothing_else(self):
+        # snake hud-layout, 2026-12-08: the finding named tests/layout/run-matrix.js, a file the repair had to create; `--owned` refused it as
+        # "not a file of the manifest", so no repair could ever produce a valid start check.
+        code, out, err = self.check('--owned', 'tests/layout/run-matrix.js')
+        self.assertEqual((code, out['ok']), (0, True), err)
+        self.assertEqual((out['start_check']['new_owned'], out['start_check']['accepted_owned'], out['start_check']['differed']), (['tests/layout/run-matrix.js'], [], []))
+        self.change('Assets/wall.png')
+        code, out, _ = self.check('--owned', 'tests/layout/run-matrix.js')
+        self.assertEqual((code, out['start_check']['rejected_outside_scope']), (4, ['Assets/wall.png']))   # owning a new file accepts no other difference
+
     def test_ownership_that_is_missing_empty_ambiguous_or_unsafe_fails_closed(self):
         self.change('Assets/wall.png')
-        for owned in ('', ',', 'Assets/*.png', 'Assets', 'not/in/the/manifest.png', '../etc/passwd', '/abs/wall.png'):
+        for owned in ('', ',', 'Assets/*.png', 'Assets', '../etc/passwd', '/abs/wall.png', '.env', 'node_modules/x.js'):
             with self.subTest(owned=owned):
                 code, out, err = self.check('--owned', owned)
                 self.assertIn(code, (2, 3), (owned, out, err))   # refused: never exit 0 and never ok
@@ -218,6 +228,16 @@ class OwnedStartCheckAgainstTheBaselineSnapshotTests(OwnedStartCheckTests):
         before = (self.root / '.factory/SHA256SUMS').read_bytes()
         self.snapshot_check('--owned', 'Assets/wall.png')
         self.assertEqual((self.root / '.factory/SHA256SUMS').read_bytes(), before)
+
+    def test_a_new_file_an_earlier_attempt_created_and_listed_is_accepted_when_owned(self):
+        (self.root / 'code/harness.py').write_text('created by an earlier attempt')
+        self.change('code/main.py')
+        self.rebuild_manifest()                                   # the earlier attempt listed its new file in the rebuilt manifest
+        code, out, err = self.snapshot_check('--owned', 'code/main.py,code/harness.py')
+        self.assertEqual((code, out['ok']), (0, True), (out, err))
+        self.assertEqual((out['start_check']['accepted_owned'], out['start_check']['added_outside_scope']), (['code/main.py'], []))
+        code, out, _ = self.snapshot_check('--owned', 'code/main.py')
+        self.assertEqual((code, out['start_check']['added_outside_scope']), (4, ['code/harness.py']))   # not owned: still blocks
 
     def test_an_unrelated_change_still_blocks_even_though_the_rebuilt_manifest_describes_it(self):
         self.change('Assets/wall.png', 'code/main.py'); self.rebuild_manifest()

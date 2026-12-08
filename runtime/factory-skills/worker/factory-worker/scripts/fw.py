@@ -166,17 +166,20 @@ def rows(root):
 
 
 def owned_set(root, manifest, owned):
-    """Validate a repair task's owned paths, failing closed: each must be an explicit safe relative file path listed in the manifest."""
+    """Validate a repair task's owned paths, failing closed: each must be an explicit safe relative file path that a manifest may list.
+    A path the baseline manifest does not list is a file the repair creates (a finding can name a missing deliverable): it has no baseline
+    to differ from. The card, not the worker, decides ownership, and the controller checks the record against its own list."""
     if not owned:
         raise Refused("--owned needs at least one explicit manifest file path (ownership is missing or empty)", 2)
-    listed = {rel for _, rel in manifest}
     chosen = []
     for raw in owned:
         rel = safe_rel(raw)
         if any(c in rel for c in "*?[]"):
             raise Refused("--owned path %r is a pattern; list explicit files" % rel, 2)
-        if rel not in listed:
-            raise Refused("--owned path %r is not a file of the manifest: ownership is ambiguous" % rel, 2)
+        if excluded(rel):
+            raise Refused("--owned path %r can never be delivered (%s)" % (rel, excluded(rel)), 2)
+        if os.path.isdir(os.path.join(root, rel)):
+            raise Refused("--owned path %r is a directory; list explicit files" % rel, 2)
         if rel not in chosen:
             chosen.append(rel)
     return chosen
@@ -244,7 +247,7 @@ def check(root, expect=None, owned=None, baseline_tgz=None):
             res["mismatched"] = outside[:50]
         # The audit record the worker copies into metadata.start_check and the controller verifies: nothing is hidden, nothing is rebaselined.
         res["start_check"] = {"baseline_sha12": baseline_sha or res["sha12"], "owned": owned, "differed": sorted(mismatched), "accepted_owned": accepted,
-                              "rejected_outside_scope": outside[:50]}
+                              "rejected_outside_scope": outside[:50], "new_owned": sorted(set(owned) - {rel for _, rel in manifest})}
         if baseline_sha:
             res["start_check"]["current_manifest_sha12"] = res["sha12"]
             res["start_check"]["manifest_rebuilt_since_baseline"] = res["sha12"] != baseline_sha

@@ -136,5 +136,19 @@ class ArchiveReplacedTest(unittest.TestCase):
         self.kb.archive_task.assert_not_called()
 
 
+
+class RunCostTest(unittest.TestCase):
+    def test_the_run_detail_carries_the_reports_usage_so_the_page_can_show_the_cost(self):
+        record = SimpleNamespace(status='active', root_id='t_root', db_path=Path('/boards/run-x/kanban.db'), meta={})
+        registry = mock.Mock()
+        registry.get.side_effect = lambda b: record if b == 'run-x' else None
+        usage = dict(sessions=52, input_tokens=1297689, output_tokens=457248, actual_usd=None, estimated_usd=1.56, estimated_known_sessions=34, included_sessions=18)
+        builder = SimpleNamespace(build=lambda collector: dict(summary=dict(usage=usage), warnings=[]))
+        service = RunsService(SimpleNamespace(registry=registry), '/home/h', collector_factory=lambda *args: 'collector', builder=builder)
+        with mock.patch.object(service._runs, 'summary', return_value=dict(available=True)):
+            detail = service.board('run-x')
+        self.assertEqual(detail['usage'], usage)    # the report keeps usage under its summary; reading report['usage'] showed "unknown"
+
+
 if __name__ == '__main__':
     unittest.main()

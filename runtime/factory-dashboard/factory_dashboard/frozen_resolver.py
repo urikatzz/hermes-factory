@@ -7,8 +7,10 @@ import sqlite3
 from contextlib import closing
 from urllib.parse import quote
 from .factory_model_resolver import board_key
+from .model_ladder import escalated
 from .model_policy import ConfigurationError
 from .task_settings import RoleSettings
+import time
 from .task_identity import is_root, root_id
 
 
@@ -45,15 +47,71 @@ class FrozenFactoryResolver:
         if choice is None:
             raise ConfigurationError('Profile was not captured in this task snapshot: ' + str(role))
         root = self._store.root_for_snapshot(identity, snapshot.id) or task['id']
-        override = self._human_override(root, role)
+        project = self._project(root)
+        override = self._override_in(project, role)
         if override:
             choice = override
+        base, applied = choice, 0
+        level, stage_key = self._escalation(project, task['id'])
+        if level:
+            # The supervisor moved this stage up the model ladder after the cheaper model failed it. Only rungs the role's catalog allows
+            # are used; when none is allowed the card keeps its own model.
+            def allowed(candidate):
+                try:
+                    self._validate(candidate, role)
+                    return True
+                except ConfigurationError:
+                    return False
+            choice, applied = escalated(choice, level, allowed)
         for field, expected in [('model_override', choice.model), ('provider_override', choice.provider), ('reasoning_effort', choice.effort)]:
             if task.get(field) and task[field] != expected:
                 raise ConfigurationError('Native card setting conflicts with immutable Factory snapshot: ' + field)
         self._validate(choice, role)
-        return {**asdict(choice), 'source': 'human-override' if override else snapshot.origin, 'revision': snapshot.defaults_revision,
+        source = ('escalated-' + str(applied)) if applied else 'human-override' if override else snapshot.origin
+        if applied:
+            self._record(dict(at=int(time.time()), board=self._board, root=root, task=task['id'], stage=stage_key, role=role, level=applied,
+                              requested=level, base=f'{base.provider}/{base.model} ({base.effort})', model=f'{choice.provider}/{choice.model} ({choice.effort})'))
+        return {**asdict(choice), 'source': source, 'revision': snapshot.defaults_revision,
                 'root_id': root, 'snapshot_id': snapshot.id}
+
+    def _project(self, root):
+        try:
+            with closing(sqlite3.connect('file:' + quote(str(self._path)) + '?mode=ro', uri=True)) as conn:
+                row = conn.execute('SELECT document FROM factory_project_execution WHERE root_id=?', (root,)).fetchone()
+            return json.loads(row[0]) if row else {}
+        except (sqlite3.Error, ValueError):
+            return {}
+
+    @staticmethod
+    def _override_in(project, role):
+        spec = (project.get('model_overrides') or {}).get(role) if isinstance(project, dict) else None
+        return RoleSettings(spec['provider'], spec['model'], spec.get('effort', 'high')) if spec else None
+
+    def _escalation(self, project, task_id):
+        """(level, stage key) the supervisor recorded for this card's stage, else (0, None)."""
+        book = project.get('escalations') if isinstance(project, dict) else None
+        if not book:
+            return 0, None
+        try:
+            with closing(sqlite3.connect('file:' + quote(str(self._path)) + '?mode=ro', uri=True)) as conn:
+                row = conn.execute('SELECT stage_key FROM factory_workflow_stages WHERE task_id=?', (task_id,)).fetchone()
+        except sqlite3.Error:
+            return 0, None
+        entry = book.get(row[0]) if row else None
+        return (int(entry.get('level', 0)), row[0]) if isinstance(entry, dict) else (0, row[0] if row else None)
+
+    def _record(self, entry):
+        """Escalated model assignments, for the dashboard: Hermes replaces a run's metadata when the worker completes."""
+        try:
+            folder = self._path.parent
+            while folder != folder.parent and folder.name != 'kanban':
+                folder = folder.parent
+            target = (folder.parent if folder.name == 'kanban' else self._path.parent) / 'state' / 'factory' / 'model-escalations.jsonl'
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with open(target, 'a') as handle:
+                handle.write(json.dumps(entry, sort_keys=True) + '\n')
+        except OSError:
+            pass
 
     def _human_override(self, root, role):
         """The model a human chose for this profile in this project (a recorded resume decision), else None. The snapshot stays immutable;

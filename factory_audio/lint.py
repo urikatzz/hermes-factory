@@ -10,7 +10,7 @@ import tempfile
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from factory_art.findings import BLOCKING, finding, lines, ordered  # noqa: E402
 
-from .bible import STYLE_DIR, BibleError, classify, is_audio_file, load_bible, style_hash
+from .bible import STYLE_DIR, BibleError, classify, is_audio_file, load_bible, style_hash, EMPTY_STYLE_HASH
 from .ffmpeg import SHORT_S, FFmpegUnavailable, decode_wav, loudness, pictures, probe
 from .measure import clip_runs, dc_offset, edge_silence_ms, loop_seam, peak_dbfs
 from .wavio import MAX_SECONDS, WavError, read_wav, wav_seconds
@@ -157,7 +157,9 @@ def run_lint(repo, out, paths=(), ff=None, expect_style_hash=None):
     files = collect(repo, paths)
     result = {'schema': 'factory-audio-lint/v1', 'repo': str(repo), 'audio_files': 0, 'findings': [], 'assets': [],
               'unverified': [], 'warnings': []}
-    if expect_style_hash and style_hash(repo) != expect_style_hash.lower():
+    if expect_style_hash and expect_style_hash.lower() == EMPTY_STYLE_HASH:
+        result['warnings'].append(f'--expect-style-hash is the hash of an empty {STYLE_DIR} (pinned before the style bible existed); not compared')
+    elif expect_style_hash and style_hash(repo) != expect_style_hash.lower():
         result['findings'].append(finding('BLOCKER', 'style', STYLE_DIR, f'{STYLE_DIR} changed during an asset task'))
     audio = [f for f in files if is_audio_file(f)]
     result['audio_files'] = len(audio)

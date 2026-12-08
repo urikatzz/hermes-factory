@@ -48,10 +48,10 @@ class Board:
         self.conn.executescript('''
             CREATE TABLE tasks(id TEXT PRIMARY KEY,title TEXT,body TEXT,assignee TEXT,status TEXT,
                 current_run_id INTEGER,completed_at INTEGER,result TEXT,block_kind TEXT,
-                consecutive_failures INTEGER DEFAULT 0);
+                consecutive_failures INTEGER DEFAULT 0,created_at INTEGER DEFAULT (strftime('%s','now')));
             CREATE TABLE task_runs(id INTEGER PRIMARY KEY,task_id TEXT,profile TEXT,claim_lock TEXT,
-                outcome TEXT,summary TEXT,metadata TEXT);
-            CREATE TABLE task_events(id INTEGER PRIMARY KEY,task_id TEXT,run_id INTEGER,kind TEXT);
+                outcome TEXT,summary TEXT,metadata TEXT,error TEXT,started_at INTEGER,ended_at INTEGER);
+            CREATE TABLE task_events(id INTEGER PRIMARY KEY,task_id TEXT,run_id INTEGER,kind TEXT,payload TEXT);
             CREATE TABLE attachments(task_id TEXT,stored_path TEXT);
         ''')
         self.cards = {}
@@ -77,14 +77,22 @@ class Board:
         return Task(**dict(row)) if row else None
 
     def get_run(self, conn, rid):
-        row = conn.execute('SELECT * FROM task_runs WHERE id=?', (rid,)).fetchone()
+        row = conn.execute('SELECT id,task_id,profile,claim_lock,outcome,summary,metadata FROM task_runs WHERE id=?', (rid,)).fetchone()
         return Run(**{**dict(row), 'metadata': json.loads(row['metadata'])}) if row else None
 
     def list_attachments(self, conn, tid):
         return [Attachment(r[0]) for r in conn.execute('SELECT stored_path FROM attachments WHERE task_id=?', (tid,))]
 
     def _append_event(self, conn, tid, kind, data):
-        conn.execute('INSERT INTO task_events(task_id,kind) VALUES(?,?)', (tid, kind))
+        conn.execute('INSERT INTO task_events(task_id,kind,payload) VALUES(?,?,?)', (tid, kind, json.dumps(data or {}, default=str)))
+
+    def give_up(self, stage, error, crash_output=''):
+        """The dispatcher's view of a worker that died: crashed, then gave up, and the card is left blocked (no handoff, no evidence)."""
+        conn = self.conn
+        self._append_event(conn, stage['task_id'], 'crashed', dict(exit_kind='nonzero_exit', worker_output=crash_output or error))
+        self._append_event(conn, stage['task_id'], 'gave_up', dict(failures=2, error=error))
+        conn.execute("UPDATE tasks SET status='blocked' WHERE id=?", (stage['task_id'],))
+        conn.commit()
 
     def block_task(self, conn, tid, *, reason, kind, expected_run_id=None):
         conn.execute("UPDATE tasks SET status='blocked',block_kind=?,result=? WHERE id=?",(kind,reason,tid))
@@ -102,7 +110,7 @@ class Board:
         verdict = {'prepare': 'DONE', 'implement': 'DONE', 'repair': 'DONE', 'verify': 'PASS', 'review': 'NO_BLOCKING_FINDINGS'}[kind]
         if kind == 'review' and any(f'|{sev}|' in str(f) for f in overrides.get('findings') or [] for sev in ('BLOCKER', 'HIGH', 'MEDIUM')):
             verdict = 'CHANGES_REQUIRED'   # a reviewer that reports a defect asks for the change
-        manifest = 'abcdef123456' if kind != 'prepare' else 'none'
+        manifest = overrides.get('manifest_sha12') or ('abcdef123456' if kind != 'prepare' else 'none')   # a test may move the project files to another manifest
         metadata = dict(contract='factory-worker/v2', workflow_contract='factory-workflow/v1',
                         root=stage['root_id'], stage_key=stage['stage_key'], cycle=stage['cycle']+1,
                         stage=kind.upper(), verdict=verdict, manifest_sha12=manifest,
@@ -131,7 +139,7 @@ class Board:
         metadata.update(overrides)
         rid = conn.execute('SELECT COALESCE(MAX(id),0)+1 FROM task_runs').fetchone()[0]
         summary = f'VERDICT={metadata["verdict"]} STAGE={metadata["stage"]} CYCLE={metadata["cycle"]} MANIFEST={metadata["manifest_sha12"]}' + suffix
-        conn.execute('INSERT INTO task_runs VALUES(?,?,?,?,?,?,?)', (rid, tid, task.assignee, 'owned', 'completed', summary, json.dumps(metadata)))
+        conn.execute('INSERT INTO task_runs(id,task_id,profile,claim_lock,outcome,summary,metadata) VALUES(?,?,?,?,?,?,?)', (rid, tid, task.assignee, 'owned', 'completed', summary, json.dumps(metadata)))
         conn.execute("UPDATE tasks SET status='done',current_run_id=? WHERE id=?", (rid, tid))
         conn.execute('UPDATE factory_workflow_stages SET active_run_id=? WHERE task_id=?', (rid, tid))
         conn.execute('INSERT INTO task_events(task_id,run_id,kind) VALUES(?,?,?)', (tid, rid, 'spawned'))

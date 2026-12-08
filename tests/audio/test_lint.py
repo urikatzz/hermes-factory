@@ -41,6 +41,21 @@ class LintTest(unittest.TestCase):
             result = run_lint(repo, Path(tmp) / 'o', (), FF, expect_style_hash='0' * 64)
             self.assertEqual(result['findings'][0]['check'], 'style')
 
+    def test_style_hash_ignores_its_own_record_and_an_empty_pin(self):
+        import hashlib
+        from factory_audio.bible import STYLE_DIR, style_hash
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp) / 'g'
+            fx.write_bible(repo)
+            notes = repo / STYLE_DIR / 'NOTES.md'
+            notes.write_text('style_sha256: ' + '0' * 64 + '\n')
+            pinned = style_hash(repo)
+            notes.write_text('style_sha256: ' + pinned + '\n')
+            self.assertEqual(style_hash(repo), pinned)
+            result = run_lint(repo, Path(tmp) / 'o', (), FF, expect_style_hash=hashlib.sha256().hexdigest())
+            self.assertNotIn('style', [f['check'] for f in result['findings']])
+            self.assertTrue(any('pinned before the style bible existed' in w for w in result['warnings']))
+
     def test_paths_outside_repo_refused(self):
         with tempfile.TemporaryDirectory() as tmp:
             repo = Path(tmp) / 'g'

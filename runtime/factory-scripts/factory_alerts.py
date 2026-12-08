@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
 """Factory alerts (cron --no-agent, delivered to Telegram). Prints one message per newly noticed situation; empty
 output = silent:
-  - a card that entered BLOCKED or REVIEW (a human decision is needed)
+  - on a run board of v2 projects: only what the Factory cannot decide itself (an art plan to approve, or a decision with
+    its problem, what was tried, options and a recommendation), from the supervisor's view (factory_dashboard.owner_alerts).
+    Its cards block and retry as part of normal work and are never announced.
+  - on any other board, a card that entered BLOCKED or REVIEW (a human decision is needed)
   - a FACTORY root that Hermes's block-loop breaker moved to Triage (stuck: `unblock` no longer works there)
   - a card the dispatcher keeps holding because its last error looked like a quota/login failure (respawn guard
     `blocker_auth`), a hold that never lifts by itself
@@ -10,8 +13,8 @@ output = silent:
 Routine root waits (kind=dependency) sit in `todo`, so they never alert. The very first run only records the current
 state (no flood). State: state/factory/alerts_seen.json.
 Usage: factory_alerts.py [--board SLUG] [--dry-run] [--no-seed]"""
-import argparse, json, os, time
-from factory_lib import fan_out, STATE_DIR, atomic_write_json, kanban_list, kanban_show, load_config
+import argparse, json, os, sys, time
+from factory_lib import fan_out, HOME, STATE_DIR, RegistryUnreadable, atomic_write_json, kanban_list, kanban_show, load_config, run_boards
 
 FINISHED_WINDOW = 24 * 3600  # announce roots that finished within the last day only
 PR_WAIT = 15 * 60            # how long a finished AUTO_PR root waits for the publisher's result before announcing
@@ -88,7 +91,31 @@ def guard_hold_since(events):
     return since
 
 
-for status in ("blocked", "review"):
+def project_board_situations(board):
+    """[(root_id, key, text)] from the supervisor's view when BOARD is a registered run board of v2 projects, else None (legacy alerts)."""
+    if not board:
+        return None
+    try:
+        record = next((b for b in run_boards() if b["board"] == board), None)
+    except RegistryUnreadable:
+        return None
+    if record is None:
+        return None
+    sys.path.insert(0, os.environ.get("FACTORY_DASHBOARD_DIR") or os.path.join(HOME, "factory-dashboard"))
+    try:
+        from factory_dashboard import owner_alerts
+    except ImportError:
+        return None
+    if not owner_alerts.is_project_board(record["db_path"]):
+        return None
+    return owner_alerts.situations(record["db_path"], board, prefix)
+
+
+project_alerts = project_board_situations(args.board)
+for root_id, key, text in project_alerts or []:
+    note(root_id, key, text)
+
+for status in (() if project_alerts is not None else ("blocked", "review")):
     for t in kanban_list(args.board, status):
         d = kanban_show(t["id"], args.board)
         task = d["task"]

@@ -61,6 +61,14 @@ class WorkflowState:
             ORDER BY r.root_id LIMIT ?
         """,(limit,))]
 
+    def stopped_roots(self,conn,limit=100):
+        """Roots stopped for a human (blocked or human_review) whose root card is still live: the supervisor may revisit these
+        (project_supervisor.py). An archived or finished root is history and is never touched."""
+        return [row[0] for row in conn.execute("""
+            SELECT r.root_id FROM factory_workflow_roots r JOIN tasks t ON t.id=r.root_id
+            WHERE r.phase IN ('human_review','blocked') AND t.status NOT IN ('archived','done')
+            ORDER BY r.root_id LIMIT ?""",(limit,))]
+
     def mark_reconciled(self,conn,root_id):
         # Called under the controller write lock, after materialization. No concurrent
         # event can be acknowledged before its transition has been examined.

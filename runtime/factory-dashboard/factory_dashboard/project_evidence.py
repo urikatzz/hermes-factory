@@ -54,6 +54,7 @@ def plan_evidence(profile, task_id, metadata):
     mockup = project_references.plan_mockup(metadata['artifacts']) if profile == 'art-director' else None
     if mockup:
         evidence['mockup'] = str(mockup)
+        evidence['mockup_sha256'] = hashlib.sha256(Path(mockup).read_bytes()).hexdigest()   # the image the human approves with the plan
     return evidence
 
 

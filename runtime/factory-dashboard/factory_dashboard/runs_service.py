@@ -59,8 +59,31 @@ class RunsService:
             'runs': summaries,
             'totals': {'runs': len(summaries), 'live': len(live), 'paused': sum(s['status'] == 'paused' for s in live),
                        'awaiting_approval': sum(s['awaiting'] for s in live), 'needs_intervention': sum(s['needs_intervention'] for s in live),
+                       'needs_you': sum(bool((s.get('factory') or {}).get('needs_you')) for s in live),
+                       'recovering': sum((s.get('factory') or {}).get('state') in ('recovering', 'waiting') for s in live),
                        'failed': sum(s['status'] == 'failed' for s in summaries),
                        'archived': sum(s['status'] == 'archived' for s in summaries)}}
+
+    def factory_health(self):
+        """The Factory's own state for the runs page: is every tool the cards tell workers to run installed, and what have runs taught
+        about the Factory (the improvement backlog)? Reads only."""
+        from . import improvements
+        try:
+            registry = json.loads((Path(__file__).resolve().parents[1] / 'tool-registry.json').read_text())
+            tools = [dict(name=t['name'], purpose=t['purpose'], path=t['installed'], installed=(self._home / t['installed']).is_file()) for t in registry['tools']]
+        except (OSError, ValueError, KeyError, TypeError):
+            tools = None        # no registry installed with this dashboard: the page says so
+        entries = improvements.collect(improvements.board_paths(self._registry), improvements.load_status(self._state / 'improvement-status.json'))
+        return dict(tools=tools, improvements=[e for e in entries if e['status'] in ('open', 'recurred')][:40],
+                    counts={s: sum(e['status'] == s for e in entries) for s in ('open', 'recurred', 'done', 'rejected')})
+
+    def mark_improvement(self, key, status, note=''):
+        """The owner's decision on a backlog entry: done (a fix is deployed), rejected, or open again."""
+        from . import improvements
+        try:
+            return improvements.mark(self._state / 'improvement-status.json', key, status, note)
+        except ValueError as exc:
+            raise ConfigurationError(str(exc)) from exc
 
     def board(self, board_id, *, with_report=True):
         record = self._registry.get(board_id)
@@ -71,7 +94,7 @@ class RunsService:
             published = self._state / ('published_%s.json' % board_id)
             report = self._builder.build(self._collector_factory(self._database(record, detail), board_id, published))
             detail['report'] = report
-            detail['usage'] = report.get('usage')
+            detail['usage'] = report.get('usage') or (report.get('summary') or {}).get('usage')   # ReportBuilder keeps it under summary
         if with_report and detail.get('approval'):
             detail['approval']['plan_text'] = self._plan_text(detail['approval'])
         return detail

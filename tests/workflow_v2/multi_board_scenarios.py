@@ -3,6 +3,7 @@
 Run through test_multi_board.py (a subprocess, because Hermes keeps process-global board state). Never launches a model.
 """
 from concurrent.futures import ThreadPoolExecutor
+import json
 import shutil
 import sys
 import tempfile
@@ -362,6 +363,43 @@ class Scenarios(unittest.TestCase):
         info = json.loads(marker.read_text())
         self.assertEqual((info['contract'], info['pid']), (1, os.getpid()))
         self.assertTrue(info['started'])  # identifies this very process, so a reused pid cannot pass
+
+
+    # ---- autonomous recovery through the installed plugin
+    def stop_on_plan(self, board_id, root):
+        """A non-autonomous controller stops the run the way an older Factory did: the PLAN card blocked on an infrastructure failure."""
+        controller = self.f.WorkflowController(self.f.kb, self.f.WorkflowState(), self.f.home / 'projects')
+        scope = self.f.mod('workflow_guards').controller_scope
+        with self.f.conn(board_id) as conn:
+            card = conn.execute("SELECT t.id FROM tasks t JOIN factory_workflow_stages s ON s.task_id=t.id WHERE s.root_id=? AND t.title LIKE 'PLAN%' AND t.status='ready'",
+                                (root,)).fetchone()[0]
+            task = self.f.kb.claim_task(conn, card)
+            with scope(conn, root):
+                self.f.kb.block_task(conn, card, reason='infra: worker died', kind='needs_input', expected_run_id=task.current_run_id)
+            controller.reconcile(conn, root)
+        self.f.drive(board_id, root, max_rounds=3)
+        self.assertIn(self.f.phase(board_id, root), ('blocked', 'human_review'))
+
+    def test_17_the_supervisor_revisits_stopped_runs_on_run_boards_only(self):
+        with self.f.conn('default') as conn:
+            legacy = self.f.kb.create_task(conn, title='FACTORY: legacy stopped', body='TYPE: feature\nPROJECT_MODE: new\nPROJECT_DIR: auto\nREQUEST: legacy',
+                                           assignee='factory-orchestrator', skills=['software-factory'])
+        self.f.tick('default')
+        self.stop_on_plan('default', legacy)
+        _, board, root = self.run_for('autonomy run')
+        self.stop_on_plan(board.board_id, root)
+        self.f.tick('default')
+        self.f.tick(board.board_id)
+        # The run's own board: the supervisor retried the failed stage by itself, so the run works again.
+        self.assertEqual(self.f.phase(board.board_id, root), 'project')
+        with self.f.conn(board.board_id) as conn:
+            project = json.loads(conn.execute('SELECT document FROM factory_project_execution WHERE root_id=?', (root,)).fetchone()[0])
+        self.assertEqual([a['action'] for a in project['supervisor']['actions']], ['retry'])
+        # The shared default board keeps superseded attempts of older runs: never restarted by themselves.
+        self.assertIn(self.f.phase('default', legacy), ('blocked', 'human_review'))
+        with self.f.conn('default') as conn:
+            project = json.loads(conn.execute('SELECT document FROM factory_project_execution WHERE root_id=?', (legacy,)).fetchone()[0])
+        self.assertNotIn('supervisor', project)
 
 
 if __name__ == '__main__':

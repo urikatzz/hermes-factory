@@ -45,7 +45,14 @@ def evaluate_cycle(writer, readers, previous_cycle, max_repairs, repairs_used, c
                 else:
                     return GateDecision('human_review','Verification needs an unavailable environment: '+(', '.join(f'{k} ({v})' for k,v in gaps.items()) or 'not stated'))
             verifier_items=len(blocking)
-            blocking.extend('harness: '+gap for gap in data.get('harness_gaps') or [])
+            gaps=['harness: '+gap for gap in data.get('harness_gaps') or []]
+            if data['release_audit']=='FAIL' or data['verdict']=='FAIL':
+                blocking.extend(gaps)
+            else:
+                # The verifier passed the work: a hook it suggests is advice for the project, not a defect, and no repair can stop a verifier
+                # suggesting one (snake render-board, 2026-12-08: three PASS verdicts, two repairs, then parked). A hook the work cannot be
+                # judged without fails the verdict instead.
+                waived.extend(gap+' (advisory: the verifier passed the work)' for gap in gaps)
             failed_checks=data.get('failed_checks',[])
             if failed_checks or data.get('checks_failed',0):
                 blocking.append('Verifier checks failed')

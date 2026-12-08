@@ -203,6 +203,32 @@ class BoardScripts(unittest.TestCase):
         again = self.sb.run("factory_alerts.py")
         self.assertNotIn("Pick a database", again.stdout)  # already reported once
 
+    def test_a_v2_run_board_announces_only_what_the_owner_must_decide(self):
+        import json, sqlite3
+        from contextlib import closing
+        root = dict(id="t_root0006", title="FACTORY: snake", status="blocked", body="", created_at=self.sb.now - 7200, completed_at=None)
+        show = {"t_root0006": {"task": root, "events": [dict(created_at=self.sb.now - 60, kind="blocked", payload={"reason": "Worker crashed", "kind": "needs_input"}, run_id=None)],
+                               "comments": [], "runs": [], "parents": [], "children": [], "latest_summary": ""}}
+        self.sb.add_run_board("run-t_v2000006", "t_v2000006", "t_root0006", tasks=[root], show=show)
+        db = os.path.join(self.sb.root, "boards", "run-t_v2000006", "kanban.db")
+        os.makedirs(os.path.dirname(db))
+        project = dict(mode="planning", tasks=[], completed=[], awaiting=dict(profile="art-director", sha256="ab" * 32, path="/runs/PLAN.md", mockup="/runs/plan-mockup.png"))
+        with closing(sqlite3.connect(db)) as c, c:
+            c.execute("CREATE TABLE tasks(id TEXT PRIMARY KEY, title TEXT, status TEXT)")
+            c.execute("CREATE TABLE factory_workflow_roots(root_id TEXT PRIMARY KEY, phase TEXT, reason TEXT)")
+            c.execute("CREATE TABLE factory_project_execution(root_id TEXT PRIMARY KEY, document TEXT NOT NULL)")
+            c.execute("INSERT INTO tasks VALUES('t_root0006','FACTORY: snake','blocked')")
+            c.execute("INSERT INTO factory_workflow_roots VALUES('t_root0006','blocked','Awaiting human approval of the art-director plan')")
+            c.execute("INSERT INTO factory_project_execution VALUES('t_root0006',?)", (json.dumps(project),))
+        dashboard = {"FACTORY_DASHBOARD_DIR": os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "factory-dashboard")}
+        r = self.sb.run("factory_alerts.py", "--no-seed", env=dashboard)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("APPROVAL NEEDED t_root0006 | snake", r.stdout)
+        self.assertIn("Mockup: /runs/plan-mockup.png", r.stdout)
+        self.assertNotIn("Worker crashed", r.stdout)   # the root card's own block is the supervisor's business, never an alert
+        self.assertEqual([c for c in self.sb.calls("hermes") if "--board" in c and ("blocked" in c or "review" in c)], [])
+        self.assertNotIn("APPROVAL NEEDED", self.sb.run("factory_alerts.py", env=dashboard).stdout)   # announced once
+
     def test_one_broken_board_does_not_stop_the_others(self):
         self.sb.add_run_board("run-t_bad00004", "t_bad00004", "t_root0004", tasks=[])  # no show fixture: its scripts fail
         good = dict(id="t_root0005", title="FACTORY: good", status="blocked", body="", created_at=self.sb.now - 7200, completed_at=None)

@@ -26,6 +26,11 @@ def register(ctx):
         values['board_id'] = values['board_id'] or DEFAULT_BOARD
         return values
 
+    def autonomy():
+        """Autonomous recovery (project_supervisor.py) is on unless the plugin settings say `autonomous_recovery: false`."""
+        value = ctx.get_config('autonomous_recovery', True)
+        return value if isinstance(value, dict) else bool(value) if value is not None else True
+
     def resolver():
         config = settings()
         if not config['board_path']:
@@ -91,12 +96,21 @@ def register(ctx):
         from .factory_dashboard.workflow_state import WorkflowState
         from .factory_dashboard.workflow_controller import WorkflowController
         state = WorkflowState()
-        controller = WorkflowController(kanban_db, state, Path(ctx.get_config('new_project_root', str(Path.home() / 'factory'))))
+        controller = WorkflowController(kanban_db, state, Path(ctx.get_config('new_project_root', str(Path.home() / 'factory'))),
+                                        autonomy=autonomy())
         with closing(kanban_db_connect.connect(Path(factory_board.db_path), board=factory_board.board_id)) as conn:
             if not state.exists(conn):
                 return
             for root in state.pending_roots(conn):
                 controller.reconcile(conn, root)
+            if controller.autonomy and factory_board.is_run:
+                # Stopped runs the supervisor has not looked at yet (or whose wait is due) get one bounded recovery attempt. Only on a run's
+                # own board: the shared default board keeps superseded attempts of older runs, which must never be restarted by themselves.
+                for root in state.stopped_roots(conn):
+                    try:
+                        controller.revisit(conn, root)
+                    except Exception as exc:
+                        log.warning('factory supervisor could not revisit %s on %s: %s', root, factory_board.board_id, exc)
 
     def reconcile(*, board=None, dry_run=False, **kwargs):
         # Each board reconciles alone: one board's failure or pause never delays another.

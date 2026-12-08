@@ -20,10 +20,12 @@ from .workflow_types import WorkflowDefinition
 
 
 class WorkflowController:
-    def __init__(self, board_api, state, new_project_root):
+    def __init__(self, board_api, state, new_project_root, autonomy=None):
         self._board = board_api
         self._state = state
         self._projects = Path(new_project_root)
+        # Autonomous recovery settings (project_supervisor.settings): None keeps every stop waiting for a human, as before.
+        self.autonomy = autonomy
 
     def reconcile(self, conn, root_id):
         from .hermes_compat import compat_report
@@ -210,6 +212,27 @@ class WorkflowController:
         if self._state.stage_for_task(conn,task_id) is None:
             from .hermes_compat import HermesUnpatched
             raise HermesUnpatched('Stage %s was created as %s but not registered: Hermes is missing the Factory patches. %s' % (key, task_id, _remedy()))
+
+    def revisit(self, conn, root_id):
+        """Give the supervisor one look at a stopped v2 run it has not seen (stopped before autonomy was on, or a wait that is due).
+        Does nothing unless autonomy is on, the Hermes patches are present and the project document asks for it; reads before it locks."""
+        if not self.autonomy:
+            return None
+        from .hermes_compat import compat_report
+        if not compat_report()['ok']:
+            return None
+        root = self._state.read_root(conn, root_id)
+        if not root or root['phase'] not in ('blocked', 'human_review') or root['definition'].get('execution_version', 1) != 2:
+            return root
+        from .project_controller import ProjectController
+        if not ProjectController(self).wants_revisit(conn, root):
+            return root
+        with self._board.write_txn(conn, allow_nested=True):
+            root = self._state.read_root(conn, root_id)
+            controller = ProjectController(self)
+            if not controller.wants_revisit(conn, root):
+                return root
+            return controller.revisit(conn, root, WorkflowDefinition.from_document(root['definition']))
 
     def resume(self,conn,root_id,note,decisions=None,reevaluate=False):
         from .hermes_compat import require_patched

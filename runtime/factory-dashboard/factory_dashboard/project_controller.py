@@ -1,5 +1,6 @@
 """Restart-safe two-level Factory execution over the existing guarded board API."""
 from dataclasses import asdict, replace
+import copy
 import glob
 import tarfile
 import hashlib
@@ -10,19 +11,22 @@ import re
 import time
 
 from .model_policy import ConfigurationError
-from .project_cards import (QA_TESTER, INTEGRATION_QA, ART_PLAN, ART_MOCKUP, ROLE_FINDINGS, APPROVED_COMPARISON, APPROVED_REFERENCES, INSPECTION, REFERENCE_AUDIT, VISUAL_TRACE, ARCHITECT, COMPARISON, CONFLICT_CHECK, DIRECTOR, PLAN_CORRECTION, PLAN_CORRECTION_REVIEW, ART_FIT, ART_NO_INTERMEDIATE_REVIEW, ART_SHEETS, ART_SIZING, SOURCE_IS_YOURS, BLOCKED_NEEDS_EVIDENCE, INTEGRATION_SCENE, VERIFIER_NO_STYLE_JUDGEMENT, NO_VISUAL_JUDGEMENT, OWNED_CHECK, SCENE_GATE, CONTINUES, INSPECT_PATHS, PLAN_BLOCKED, PLAN_FINDING, STYLE_CHANGED, SUPERSEDED, WRITER_GATES,
-                            PLAN_REVIEW, REPLAN, RETRO, SCOPE, SPEC_CONSTRAINTS, TOOL_INCIDENTS, VERIFY, INTEGRATION_GOAL, project_card)
+from .project_cards import (QA_TESTER, INTEGRATION_QA, ART_PLAN, ART_MOCKUP, ROLE_FINDINGS, APPROVED_COMPARISON, APPROVED_REFERENCES, INSPECTION, REFERENCE_AUDIT, VISUAL_TRACE, ARCHITECT, COMPARISON, CONFLICT_CHECK, DIRECTOR, PLAN_CORRECTION, PLAN_CORRECTION_REVIEW, ART_FIT, ART_NO_INTERMEDIATE_REVIEW, ART_SHEETS, ART_SIZING, SOURCE_IS_YOURS, BLOCKED_NEEDS_EVIDENCE, INTEGRATION_SCENE, WEB_INTEGRATION_SCENE, WEB_SCENE_GATE, VERIFIER_NO_STYLE_JUDGEMENT, NO_VISUAL_JUDGEMENT, OWNED_CHECK, SCENE_GATE, CONTINUES, INSPECT_PATHS, PLAN_BLOCKED, PLAN_FINDING, STYLE_CHANGED, SUPERSEDED, WRITER_GATES,
+                            PLAN_REVIEW, REPLAN, RESOLVE, RETRO, SCOPE, SPEC_CONSTRAINTS, TOOL_INCIDENTS, VERIFY, INTEGRATION_GOAL, project_card)
 from .project_decisions import (MAX_STAGE_RETRIES, constraint_view, constraints_of, normalize_decisions, preserved_conflict, record_applied, relevant_constraints,
                                 validate_plan_constraints, validate_spec_conflicts)
 from . import finding_rulings
+from . import improvements
+from . import model_ladder
+from . import project_supervisor as supervisor
 from . import scene_loop
 from .project_evidence import dedupe_artifacts, plan_evidence, retained_json, validate_comparison, validate_scene_similarity
 from . import project_references as refs
 from .project_migration import migrate_project
-from .project_policy import (CODE_REVIEWER, unity_project, MAX_ORCHESTRATION_RECOVERIES, MAX_PLAN_CORRECTIONS, MAX_REPLANS, blocking_findings, declared_domains, budget_used, finding_id,
+from .project_policy import (CODE_REVIEWER, unity_project, web_project, MAX_ORCHESTRATION_RECOVERIES, MAX_PLAN_CORRECTIONS, MAX_REPLANS, blocking_findings, declared_domains, budget_used, finding_id,
                              missing_baseline_tokens, plan_architecture_diff, repair_origin, planning_profiles, route_findings, rereview_profiles,
                              review_profiles, scope_additions, describe_task, task_text, validate_plan, validate_scope)
-from .findings import is_blocking, path_field
+from .findings import file_of, is_blocking, path_field
 
 REPAIR_LIMIT = 'Captured repair limit reached'
 MAX_HANDOFF_RETRIES = 2
@@ -78,6 +82,26 @@ def snapshot_manifest_sha12(path):
 
 
 OWNED_FILE = re.compile(r'[A-Za-z0-9_][A-Za-z0-9_./ +@=,-]*\.[A-Za-z0-9]{1,8}')
+# Paths fw.py can never own (its excluded(): tooling, build output, secrets). A file an earlier attempt changed is added to a retry's
+# OWNED_PATHS only when fw.py would accept it, or its start check would be refused outright. tests/workflow_v2 checks this agrees with fw.py.
+NEVER_OWNED_DIRS = {'node_modules', 'dist', 'n8n', '__pycache__', 'venv', 'coverage', 'screenshots'}
+NEVER_OWNED_NAMES = ('*.pem', '*.key', '*.p12', '*.pfx', '*.ppk', '*.keystore', '*.jks', '*.kdbx', 'id_rsa*', 'id_dsa*', 'id_ecdsa*', 'id_ed25519*',
+                     'id_xmss*', 'credentials', 'credentials.json', 'auth.json', '*service-account*.json', 'serviceaccount*.json', '*.env', '*.tgz',
+                     '*.tar.gz', '*.tar', '*.zip', '*.log', '*.sqlite', '*.sqlite3', '*.db')
+
+
+def ownable(path):
+    """A path an earlier attempt reported changing that a repair's `fw.py check --owned` accepts: an explicit relative file path, no pattern,
+    no hidden or excluded component (.factory, .git, .env*, node_modules ...) and no secret-like or archive name."""
+    import fnmatch
+    path = str(path or '').strip()
+    parts = [p.lower() for p in path.split('/')]
+    return bool(OWNED_FILE.fullmatch(path) and not path.startswith('/') and '..' not in parts and not any(c in path for c in '*?[]\\,')
+                and not any(p.startswith('.') or p in NEVER_OWNED_DIRS for p in parts)
+                and not any(fnmatch.fnmatchcase(parts[-1], pattern) for pattern in NEVER_OWNED_NAMES))
+
+
+FILE_START = re.compile(r'\s*[A-Za-z0-9_][A-Za-z0-9_./+@=-]*\.[A-Za-z0-9]{1,8}(:|\s*$)')
 
 
 def owned_paths(findings):
@@ -88,7 +112,18 @@ def owned_paths(findings):
     for finding in findings or []:
         field = path_field(str(finding)).strip()
         directory = ''
-        for token in field.split(';'):
+        tokens = []
+        for part in field.split(';'):
+            # A comma separates files too ("game.js:1,input.js:1,render.js:1", snake gate-integration 2026-12-08, where only game.js was owned and the
+            # fixer stopped); inside a region it separates ranges ("x227-360,y477-521"). A piece that starts with a file name is a new file.
+            group = []
+            for piece in part.split(','):
+                if group and not FILE_START.match(piece):
+                    group[-1] += ',' + piece
+                else:
+                    group.append(piece)
+            tokens += group
+        for token in tokens:
             path = re.sub(r':[xyXY]?[0-9][^/]*$', '', token.strip())
             if path and '/' not in path and directory:
                 path = directory + '/' + path
@@ -134,7 +169,8 @@ class ProjectController:
         context = self._controller._context(task)
         if not context['project_dir']:
             return self._controller._stop(conn, root, 'blocked', 'Project requires an absolute directory')
-        conn.execute("UPDATE factory_workflow_roots SET phase='project' WHERE root_id=?", (root['root_id'],))
+        # Back at work: a stop that still stands writes its reason again before this pass ends (_terminal), so an old stop's text never outlives it.
+        conn.execute("UPDATE factory_workflow_roots SET phase='project',reason='' WHERE root_id=?", (root['root_id'],))
         root['phase'] = 'project'
         for _round in range(100):
             try:
@@ -149,7 +185,8 @@ class ProjectController:
                 self._terminal(conn, root, project, 'blocked' if isinstance(exc, ProjectBlocked) else 'human_review', str(exc))
                 if project.get('mode') != 'retro':
                     continue   # a task-scoped stop parked that task: schedule the tasks that do not depend on it
-                self._retro(conn, root, definition, context, project)
+                if self._retro(conn, root, definition, context, project):
+                    continue   # the supervisor recovered the stop: the project is back at work
                 break
         self._save(conn, root, project)
         self._state.mark_reconciled(conn, root['root_id'])
@@ -197,7 +234,7 @@ class ProjectController:
             instructions += '\n' + ART_MOCKUP  # with approved references, ART_PLAN already asks for the mockup
         rows = self._controller._rows(conn, root, key, cycle)
         token = f'{key}:{cycle}'
-        if not key.startswith('project-retro'):
+        if not key.startswith(('project-retro', 'project-resolve')):
             project['last_node'] = token  # the work stage being processed when a stop happens (the retro runs after it); a stage retry re-runs exactly this one
         if token not in project['active_keys']:
             project['active_keys'].append(token)
@@ -237,6 +274,14 @@ class ProjectController:
         result = self._controller._result(conn, row)
         if result is None:
             task_row = self._board.get_task(conn, row['task_id'])
+            if task_row and task_row.status == 'blocked':
+                dead = supervisor.dead_worker(conn, row['task_id'])
+                if dead:
+                    # The dispatcher gave up on the worker process (crash, timeout, provider limit or refusal): the work was not judged,
+                    # so this is not the worker's decision and spends no handoff retry. The supervisor (or the rate-limit job) recovers it.
+                    project.setdefault('orchestration_log', []).append(dict(kind='worker_infrastructure_failure', key=key, cause=dead['kind'],
+                                                                           detail=dead['detail'][:300], at=int(time.time())))
+                    raise ProjectBlocked('Worker infrastructure failure (' + dead['kind'] + ') on ' + key + ': ' + dead['detail'])
             if task_row and task_row.status == 'blocked' and kind in ('implement', 'repair'):
                 # A writer that gave up through kanban_block (no handoff, so no evidence) is sent back like an unsupported BLOCKED handoff: bounded, no repair budget.
                 tries = project.setdefault('handoff_retries', {}).get(token, 0)
@@ -279,7 +324,15 @@ class ProjectController:
                 project['history'].append(blocked)
                 self._state.event(conn, root['root_id'], 'project_stage_blocked', blocked)
                 self._refund_tool_defect(conn, root, project, kind, key, row, result)
-            if result.metadata.get('spec_conflicts'):
+            conflicts = result.metadata.get('spec_conflicts')
+            if conflicts and task and isinstance(conflicts, list):
+                binding = {c['id'] for c in constraints_of(project, task['id'])}
+                named = sorted({str(c.get('constraint')) for c in conflicts if isinstance(c, dict)})
+                if named and not binding & set(named):
+                    # Every named constraint binds another task (an older card listed them all): the writer's reason stands as a plain block.
+                    project.setdefault('orchestration_log', []).append(dict(kind='spec_conflict_not_binding', task=task['id'], constraints=named, by=profile, at=int(time.time())))
+                    conflicts = None
+            if conflicts:
                 raise ProjectBlocked('Specification conflict reported by ' + profile + ': ' + result.metadata.get('blocked_reason', key)
                                      + ' [' + ', '.join(c['constraint'] for c in result.metadata['spec_conflicts']) + ']. A human must decide.')
             defect = result.metadata.get('tool_defect')
@@ -485,8 +538,10 @@ class ProjectController:
                 kept = {k: v for k, v in kept.items() if k in ('contract', 'workflow_contract', 'root', 'stage_key', 'cycle', 'stage', 'verdict', 'manifest_sha12')}
         except Exception:
             kept = {}
-        required = dict(contract='factory-worker/v2', workflow_contract='factory-workflow/v1', root=root['root_id'], stage_key=key, stage=key,
+        required = dict(contract='factory-worker/v2', workflow_contract='factory-workflow/v1', root=root['root_id'], stage_key=key,
                         cycle=cycle + 1, verdict='one of ' + ' | '.join(VERDICTS[kind]))
+        # The identity comes from required_identity only: a wrong value in the "valid" part would be resent as it was.
+        kept = {k: v for k, v in kept.items() if k not in ('contract', 'workflow_contract', 'root', 'stage_key', 'cycle')}
         return dict(attempt=attempt, max_attempts=limit, rejected_task=row['task_id'], reason=reason or result.reason, required_identity=required,
                     instruction='Resubmit the handoff with the missing or wrong fields corrected. Keep what was valid; redo work only if the reason requires it. '
                                 'Prior attachments are readable from the rejected task: read them there, write your files again under $HERMES_KANBAN_WORKSPACE in THIS run and list those new absolute paths in '
@@ -635,6 +690,7 @@ class ProjectController:
                                    inputs=list(dict.fromkeys(inputs))))
         project.pop('work', None)
         project.pop('active_task', None)
+        project.pop('task_guidance', None)   # guidance was about the tasks of the plan being replaced
         if project.get('parked'):
             # Parked work belongs to the generation being replaced (its stage keys carry it); the replanned tasks start fresh, and the drop is recorded.
             project.setdefault('orchestration_log', []).append(dict(kind='parked_dropped_by_replan', tasks=sorted(project['parked']), at=int(time.time())))
@@ -652,6 +708,8 @@ class ProjectController:
             return self._retro(conn, root, definition, context, project)
         if mode == 'finished':
             return False
+        if mode == 'resolving':
+            return self._resolve(conn, root, definition, context, project)
         if mode == 'scope':
             node = self._node(conn, root, definition, context, project, 'project-scope', 'prepare', 'factory-orchestrator', SCOPE, [])
             if not node:
@@ -706,12 +764,15 @@ class ProjectController:
             evidence = plan_evidence('architect', row['task_id'], result.metadata)
             try:
                 plan_document = retained_json(result.metadata['artifacts'], 'project-plan.json')
-                errors, tasks, plan_constraints = [], None, None
+                errors, tasks, plan_constraints, kept_stale = [], None, None, []
                 try:
                     tasks = validate_plan(plan_document, project['scope'])
                     plan_constraints = validate_plan_constraints(plan_document.get('constraints'))
                 except ConfigurationError as exc:
                     errors.append(str(exc))
+                if tasks is not None:
+                    tasks, passed_errors, kept_stale = self._keep_passed_tasks(project, tasks)
+                    errors += passed_errors
                 if refs.authoritative(project.get('reference_records', [])):
                     # All structural problems are reported together, even when the schema check failed: one error per retry would exhaust the budget.
                     errors += self._reference_plan_errors(project, context, plan_document, tasks)
@@ -734,9 +795,8 @@ class ProjectController:
                 project.setdefault('orchestration_log', []).append(dict(kind='plan_validation_retry', generation=gen, attempt=tries + 1, reason=str(exc)[:400], at=int(time.time())))
                 self._state.event(conn, root['root_id'], 'plan_validation_rejected', dict(generation=gen, attempt=tries + 1, reason=str(exc)[:1000]))
                 return True
-            previous = {t['id']: t for t in project['tasks']}
-            if any(done['id'] != 'integration' and previous.get(done['id']) not in tasks for done in project['completed']):
-                raise ConfigurationError('Replan changed a task that already passed')
+            if kept_stale:
+                project.setdefault('orchestration_log', []).append(dict(kind='passed_task_kept', tasks=kept_stale, generation=gen, at=int(time.time())))
             project['plans'] = [p for p in project['plans'] if p['profile'] != 'architect'] + [evidence]
             project.update(tasks=tasks, plan_constraints=plan_constraints, mode='plan_review' if PLAN_REVIEW_ENABLED else 'tasks')
             self._state.event(conn, root['root_id'], 'project_plan_captured', dict(tasks=tasks, plans=project['plans'], generation=gen))
@@ -821,6 +881,8 @@ class ProjectController:
 
     def _work(self, conn, root, definition, context, project, task):
         work = project['work']
+        if work.get('tree_moved') and work['step'] in ('verifying', 'reviewing') and work.get('writer_key'):
+            self._rewrite_on_moved_tree(conn, root, project, task, work)
         if task['id'] == 'integration':
             # Opt-in (QA_TESTER: yes) and a Unity project: the integration installs the QA hook and the QA tester joins the final panel.
             project['qa_tester'] = bool(project.get('qa_tester') or (context.get('qa_tester') and unity_project(context.get('project_dir'))))
@@ -862,12 +924,18 @@ class ProjectController:
                 instructions += '\n' + INTEGRATION_QA
             if task['id'] == 'integration' and refs.authoritative(project.get('reference_records', [])):
                 instructions += '\n' + INTEGRATION_SCENE.format(required=','.join(r['id'] for r in refs.required_requirements(project['reference_records'])))
+            elif task['id'] == 'integration' and task['needs'].get('art'):
+                mockup = self._web_mockup(project, context)
+                if mockup:
+                    instructions += '\n' + WEB_INTEGRATION_SCENE.format(mockup=mockup['path'], width=mockup['width'], height=mockup['height'])
             if repair and project.get('scene'):
                 instructions += '\n' + scene_loop.brief(project['scene']) + (
                     '\nRecord your plan in metadata.scene_repair_plan {"assets":[files you change],"instructions":"what you change","diagnosis_of_previous":"why the previous attempt scored below 80",'
                     '"new_reason":"only if you repeat an earlier repair or change an asset the scorer did not blame","reconsidered":true when the last score did not improve,"restore_best":true when you restored the best result first}.')
             owned = owned_paths(blocking) if repair and re.fullmatch(r'[0-9a-f]{12}', str(work.get('manifest') or '')[:12]) else []   # no authoritative baseline: no owned check
+            assigned = owned
             if owned:
+                owned = list(dict.fromkeys([*owned, *self._earlier_attempt_files(conn, root, key, cycle)]))   # a new card comes after every attempt so far
                 expect = str(work.get('manifest') or '')[:12]
                 tgz = baseline_snapshot(expect, context.get('baseline_tgz'))
                 self._owned_baseline = key if tgz else None   # a verified baseline snapshot backs this card: its header keeps the controller's baseline
@@ -880,7 +948,9 @@ class ProjectController:
             if not node:
                 return False
             row, result = node
-            self._audit_start_check(conn, root, project, work, row, result, owned, repair)
+            # The audited attempt's own changes are not its starting point: it owns what the findings name and what the attempts before it changed.
+            audited = list(dict.fromkeys([*assigned, *self._earlier_attempt_files(conn, root, key, cycle, exclude=row['task_id'])])) if assigned else []
+            self._audit_start_check(conn, root, project, work, row, result, audited, repair)
             self._check_scene_repair(project, result, repair)
             work.update(writer_key=key, writer_task=row['task_id'], manifest=result.metadata['manifest_sha12'])
             if repair:
@@ -923,10 +993,14 @@ class ProjectController:
         for profile in profiles:
             instructions = 'Review your discipline: judge whether the delivered work does what the TASK and the user\'s request need, against the inherited plans; report actionable findings.\n' + (NO_VISUAL_JUDGEMENT + '\n' if profile != 'art-reviewer' else '') + TOOL_INCIDENTS + '\n' + SPEC_CONSTRAINTS + '\n' + PLAN_FINDING
             human_approved = bool(refs.authoritative(project.get('reference_records', [])))
-            scene_gate = profile == 'art-reviewer' and human_approved and task['id'] == 'integration'
+            # A web game with no approved reference image is scored against the mockup the human approved with the art plan.
+            mockup = self._web_mockup(project, context) if profile == 'art-reviewer' and task['id'] == 'integration' and not human_approved else None
+            scene_gate = profile == 'art-reviewer' and task['id'] == 'integration' and (human_approved or mockup is not None)
             if profile == 'art-reviewer':
                 instructions += '\n' + COMPARISON + ('\n' + APPROVED_COMPARISON if human_approved else '')
-                if scene_gate:
+                if mockup:
+                    instructions += '\n' + WEB_SCENE_GATE.format(mockup=mockup['path'], brief=scene_loop.brief(project.get('scene')))
+                elif scene_gate:
                     instructions += '\n' + SCENE_GATE.format(brief=scene_loop.brief(project.get('scene')), required=','.join(r['id'] for r in refs.required_requirements(project['reference_records'])))
             if profile == 'qa-tester':
                 instructions += '\n' + QA_TESTER
@@ -948,9 +1022,9 @@ class ProjectController:
                 if human_approved:
                     refs.validate_reference_comparison(record, project['reference_records'])      # the final review answers for every approved requirement
             if scene_gate:
-                required = [r['id'] for r in refs.required_requirements(project['reference_records'])]
-                scene_record, render_record, incomplete = validate_scene_similarity(result, project['reference_records'], required)
-                self._record_scene(project, row, result, scene_record, work, context.get('project_dir', ''), incomplete)
+                required = [] if mockup else [r['id'] for r in refs.required_requirements(project['reference_records'])]
+                scene_record, render_record, incomplete = validate_scene_similarity(result, [mockup] if mockup else project['reference_records'], required)
+                self._record_scene(project, row, result, scene_record, work, context.get('project_dir', ''), incomplete, code=mockup is not None)
                 owned = {v for t in project.get('tasks', []) for v in t.get('visual', [])}
                 unowned = [m for m in incomplete if m not in owned]
                 if unowned:
@@ -987,10 +1061,11 @@ class ProjectController:
     def _spec_check(self, conn, root, definition, context, project, task, work, cycle, prefix, readers, decision, inputs):
         """Before a repair is authorized: a finding that can only be fixed by breaking an approved requirement is a specification
         conflict for a human, never an implementation defect that spends repair budget. Returns False while the assessment is pending."""
-        constraints = constraints_of(project)
+        constraints = constraints_of(project, task['id'])   # another task's preserve list never binds this task
         if not constraints:
             return True
         known = {c['id']: c for c in constraints}
+        everywhere = {c['id'] for c in constraints_of(project)}
 
         def conflict(reported, who):
             names = '; '.join(f"{c['constraint']} ({known[c['constraint']]['kind']}: {known[c['constraint']]['reason']}): {c['reason']}" for c in reported)
@@ -1005,9 +1080,15 @@ class ProjectController:
                 conflict([dict(constraint=frozen['id'], reason='the finding targets a path the plan fixed as unchanged: ' + finding, finding=finding)], 'controller')
         for reader in readers:
             reported = validate_spec_conflicts(reader.metadata)
-            unknown = [c['constraint'] for c in reported if c['constraint'] not in known]
+            unknown = [c['constraint'] for c in reported if c['constraint'] not in everywhere]
             if unknown:
                 raise ConfigurationError('Reported conflict names an unknown constraint: ' + ', '.join(unknown))
+            foreign = [c for c in reported if c['constraint'] not in known]
+            if foreign:
+                # A conflict with another task's preserve list is no conflict for this task (cards built before preserve was task-scoped listed them all).
+                project.setdefault('orchestration_log', []).append(dict(kind='spec_conflict_not_binding', task=task['id'], constraints=sorted({c['constraint'] for c in foreign}),
+                                                                       by=reader.metadata.get('source_profile', 'reviewer'), at=int(time.time())))
+                reported = [c for c in reported if c['constraint'] in known]
             if reported:
                 conflict(reported, reader.metadata.get('source_profile', 'reviewer'))
         relevant = {f: relevant_constraints(f, constraints) for f in decision.blocking}
@@ -1044,7 +1125,7 @@ class ProjectController:
         if decision.decision == 'pass':
             verifier = next(r for r in readers if r.kind == 'verify')
             project['completed'].append(dict(id=task['id'], evidence_task=next(r['task_id'] for r in rows if r['kind'] == 'verify'),
-                                             writer_task=work['writer_task'], manifest=work['manifest'], style_changed=bool(work.get('style_changed'))))
+                                             writer_task=work['writer_task'], manifest=work['manifest'], style_changed=bool(work.get('style_changed')), at=int(time.time())))
             if task['id'] == 'integration':
                 project['delivery'] = dict(outcome='LOCAL_DELIVERED', manifest_sha12=work['manifest'],
                     verification=dict(verdict=verifier.metadata['verdict'], release_audit=verifier.metadata.get('release_audit'), findings=verifier.metadata.get('findings', []),
@@ -1056,6 +1137,7 @@ class ProjectController:
             else:
                 del project['work']
                 project.pop('active_task', None)
+            self._drop_escalations(project, task['id'])
             return True
         if decision.decision == 'human_review' and decision.reason == REPAIR_LIMIT:
             # The repair limit stops the task for a human; it never goes back to the architect. A human reads the findings and resumes with
@@ -1073,7 +1155,7 @@ class ProjectController:
             # A finding about an asset file goes to the agent that produces that kind of asset, when the project has one.
             producers = {t['owner'] for t in project['tasks']} & {'artist', 'sound-designer'}
             # A repair that would change a path the approved plan or the human froze is a decision, not a task to dispatch.
-            frozen = constraints_of(project)
+            frozen = constraints_of(project, task['id'])
             for finding in decision.blocking:
                 constraint = preserved_conflict(finding, frozen)
                 if constraint:
@@ -1147,7 +1229,9 @@ class ProjectController:
 
     def _store_parked(self, conn, root, project, task_id, phase, reason):
         tree = project['completed'][-1].get('manifest') if project.get('completed') else None   # the tree this task left behind when it parked
-        project.setdefault('parked', {})[task_id] = dict(phase=phase, reason=reason, work=project.pop('work'), last_node=project.get('last_node'), at=int(time.time()), tree=tree)
+        factory = (project.get('terminal') or {}).get('factory', supervisor.FACTORY_DEPLOY)   # the deploy the stop happened under
+        project.setdefault('parked', {})[task_id] = dict(phase=phase, reason=reason, work=project.pop('work'), last_node=project.get('last_node'), at=int(time.time()), tree=tree,
+                                                         factory=factory)
         project.pop('active_task', None)
         project.setdefault('orchestration_log', []).append(dict(kind='task_parked', task=task_id, phase=phase, reason=reason[:400], at=int(time.time())))
         self._state.event(conn, root['root_id'], 'task_parked', dict(task=task_id, phase=phase, reason=reason[:1000]))
@@ -1189,6 +1273,20 @@ class ProjectController:
     def _terminal(self, conn, root, project, phase, reason, graph=None):
         if project.get('terminal'):
             return
+        if project.get('mode') == 'resolving':
+            # The AI resolution itself failed (blocked, unusable or refused decision): the stop it was resolving goes to a human as it was,
+            # with what the resolver reported. It is never retried by the supervisor again.
+            resolving = project.pop('resolving')
+            (project.get('escalations') or {}).pop(resolving['key'], None)   # the resolver's stronger model ends with its resolution
+            self._retire_active(conn, root, project, 'AI resolution stopped: ' + reason)
+            project['resume_mode'] = resolving['resume_mode']
+            project['terminal'] = dict(resolving['terminal'], supervised='exhausted',
+                                       reason=resolving['terminal']['reason'] + ' | The automatic resolution failed: ' + reason[:600])
+            project['mode'] = 'retro'
+            supervisor.record(project, dict(action='resolution_failed', category=resolving['category'], task=resolving['task'], detail=reason[:300]))
+            self._state.event(conn, root['root_id'], 'autonomous_resolution_failed', dict(key=resolving['key'], reason=reason[:1000], task=resolving['task']))
+            self._state.event(conn, root['root_id'], 'project_outcome', project['terminal'])
+            return
         if self._park(conn, root, project, phase, reason):
             return
         if graph is None and project.get('mode') == 'tasks' and project.get('work') and len(self._incomplete(project)) > 1:
@@ -1200,15 +1298,18 @@ class ProjectController:
                           + ('; parked earlier: ' + ', '.join(p['id'] for p in graph['parked'] if p['id'] != task['id']) if len(graph['parked']) > 1 else '')
         project['resume_mode'] = project['mode']
         self._retire_active(conn, root, project, 'Project stopped: ' + reason)
-        project['terminal'] = dict(phase=phase, reason=reason, **({'graph': graph} if graph else {}))
+        project['terminal'] = dict(phase=phase, reason=reason, at=int(time.time()), factory=supervisor.FACTORY_DEPLOY, **({'graph': graph} if graph else {}))
         project['mode'] = 'retro'
         self._state.event(conn, root['root_id'], 'project_outcome', project['terminal'])
 
     def _retro(self, conn, root, definition, context, project):
         inputs = list(dict.fromkeys([h['task_id'] for h in project['history'] if 'task_id' in h]))
         if project['terminal']['phase'] != 'delivered':
-            # A stop is not the end of the project: it waits for a human and resumes where it stopped. The retro runs once, after delivery.
-            self._controller._stop(conn, root, project['terminal']['phase'] if project['terminal']['phase'] in ('blocked', 'human_review') else 'human_review', project['terminal']['reason'])
+            # A stop is not the end of the project. The supervisor first tries a bounded recovery (project_supervisor.py); what it cannot recover
+            # waits for a human and resumes where it stopped. The retro runs once, after delivery.
+            if self._supervise(conn, root, definition, context, project):
+                return True
+            self._controller._stop(conn, root, project['terminal']['phase'] if project['terminal']['phase'] in ('blocked', 'human_review') else 'human_review', self._stop_text(project))
             project.update(mode='finished', active_keys=[])
             return False
         try:
@@ -1220,14 +1321,24 @@ class ProjectController:
             if not any(Path(p).name.startswith('RETRO') and Path(p).suffix == '.md' for p in result.metadata['artifacts']):
                 raise ConfigurationError('Retrospective did not retain RETRO.md')
             project['retro'] = dict(task_id=row['task_id'], artifacts=result.metadata['artifacts'])
+            # The retro's proposals feed the Factory's improvement backlog (improvements.collect). Optional data: a missing or unreadable file never holds delivery.
+            items, problem = improvements.read_retro(result.metadata['artifacts'])
+            if items:
+                project['retro']['improvements'] = items
+            if problem:
+                project['retro']['improvements_problem'] = problem
         except ConfigurationError as exc:
             project['retro'] = dict(unavailable=str(exc))
             self._state.event(conn, root['root_id'], 'retro_unavailable', project['retro'])
         terminal = project['terminal']
         phase = terminal['phase']
         if 'unavailable' in project['retro'] and phase == 'delivered':
-            phase = 'human_review'
-            terminal = dict(phase=phase, reason=project['retro']['unavailable'])
+            if supervisor.settings(getattr(self._controller, 'autonomy', None)):
+                # The retro improves the Factory, not the game: a failed retro is recorded as a Factory issue and never holds a finished game back.
+                project.setdefault('factory_issues', []).append(dict(kind='retro_unavailable', reason=project['retro']['unavailable'][:500], at=int(time.time())))
+            else:
+                phase = 'human_review'
+                terminal = dict(phase=phase, reason=project['retro']['unavailable'])
         if phase == 'delivered':
             delivery = {**project['delivery'], 'project_dir': context['project_dir'], 'retro': project['retro']}
             with controller_scope(conn, root['root_id']):
@@ -1238,6 +1349,21 @@ class ProjectController:
             self._controller._stop(conn, root, phase if phase in ('blocked', 'human_review') else 'human_review', terminal['reason'])
         project.update(mode='finished', active_keys=[])
         return False
+
+    def _rewrite_on_moved_tree(self, conn, root, project, task, work):
+        """A task restored onto files that changed while it was parked, after its writer had finished: that writer's output was verified (and
+        maybe reviewed) on a tree that no longer exists, and evidence is only ever judged on the tree it describes. The cycle runs again from
+        its last writer stage on the current tree, as a new attempt of the same stage (no repair is charged), and the verification and
+        reviews of the cycle that already ran are superseded by new attempts."""
+        prefix, cycle, writer = self._prefix(project, task), work['cycle'], work['writer_key']
+        if '-repair-' in writer:
+            work.update(step='repairing', repairs=[writer.rsplit('-repair-', 1)[1]])
+        else:
+            work['step'] = 'writing'
+        stale = [f'{key}:{cycle}' for key in [prefix + '-verify', *(prefix + '-' + p for p in self.PROFILES)] if self._controller._rows(conn, root, key, cycle)]
+        project['retry_keys'] = list(dict.fromkeys([*project.get('retry_keys', []), f'{writer}:{cycle}', *stale]))
+        project.setdefault('orchestration_log', []).append(dict(kind='task_rewrite_on_moved_tree', task=task['id'], stage=f'{writer}:{cycle}', superseded=stale, at=int(time.time())))
+        self._state.event(conn, root['root_id'], 'task_rewrite_on_moved_tree', dict(task=task['id'], stage=f'{writer}:{cycle}', superseded=stale))
 
     def _repair_done(self, conn, root, prefix, work):
         rows = self._controller._rows(conn, root, prefix + '-repair-' + work['repairs'][0], work['cycle'])
@@ -1269,13 +1395,19 @@ class ProjectController:
             raise ConfigurationError('Scene repair rejected: ' + '; '.join(problems))
         project['scene_pending_repair'] = dict(signature=scene_loop.signature(plan['assets'], plan.get('instructions')), assets=list(plan['assets']), instructions=str(plan.get('instructions', ''))[:500])
 
-    def _record_scene(self, project, row, result, record, work, project_dir, incomplete=()):
-        """Keep the scored attempt in the ledger (idempotent per task): scores, diagnosis, best verified result and the repair that led here."""
+    @staticmethod
+    def _web_mockup(project, context):
+        """The approved art plan's mockup as the visual reference of a web game's full-scene gate (None for a Unity game or with approved reference images)."""
+        return refs.approved_mockup(project) if web_project(context.get('project_dir')) else None
+
+    def _record_scene(self, project, row, result, record, work, project_dir, incomplete=(), code=False):
+        """Keep the scored attempt in the ledger (idempotent per task): scores, diagnosis, best verified result and the repair that led here.
+        `code`: a web game draws its look in code, so every delivered file belongs to the result, not only the art."""
         hashes = {}
         try:
             for line in (Path(project_dir) / '.factory/SHA256SUMS').read_text().splitlines():
                 digest, _, rel = line.partition('  ')
-                if rel.startswith(('Assets/', 'art/')):
+                if code or rel.startswith(('Assets/', 'art/')):
                     hashes[rel] = digest
         except (OSError, ValueError):
             hashes = {}
@@ -1287,6 +1419,27 @@ class ProjectController:
         project['scene'] = scene_loop.record_attempt(project.get('scene'), task_id=row['task_id'], score=record['score'], status='fail' if incomplete else record['status'],
                                                      screenshot_sha256=record['screenshot'].get('sha256'), differences=differences, diagnosis=diagnosis,
                                                      assets_sha256=hashes, repair=project.pop('scene_pending_repair', None), snapshot=work.get('snapshot'))
+
+    def _earlier_attempt_files(self, conn, root, key, cycle, exclude=None):
+        """The files the attempts of this same stage reported changing, except the attempt `exclude`. A retry starts on the tree they left, so
+        their changes are this repair's own work and its start check must accept them; the findings name only some of the files a repair may
+        have to touch (snake hud-layout, 2026-12-08: a rejected first attempt changed game.js and package.json, and no retry could pass its
+        start check). A new card comes after every attempt so far, and an audit excludes the audited attempt, so both see the same list, also
+        when a rejected handoff creates the retry card in the same call (snake game-shell, 2026-12-08)."""
+        found = []
+        for stage in self._controller._rows(conn, root, key, cycle):
+            if stage['task_id'] == exclude:
+                continue
+            run = conn.execute('SELECT metadata FROM task_runs WHERE task_id=? AND metadata IS NOT NULL ORDER BY id DESC LIMIT 1', (stage['task_id'],)).fetchone()
+            try:
+                changed = json.loads(run[0]).get('changed_files') if run else None
+            except (TypeError, ValueError, AttributeError):
+                changed = None
+            for path in changed if isinstance(changed, list) else []:
+                path = str(path).strip()
+                if ownable(path) and path not in found:
+                    found.append(path)
+        return found
 
     def _audit_start_check(self, conn, root, project, work, row, result, owned, repair):
         """Verify and record a repair writer's scope-aware start check. Fail closed: a start_check that is not from a repair card, names a file the task does not own, or used another baseline blocks."""
@@ -1334,14 +1487,17 @@ class ProjectController:
                 + '. A human decides: resume with {"extra_repairs": 1-2} and, to try a stronger model, {"model_overrides": {"<profile>": {"provider": "...", '
                 '"model": "...", "effort": "high"}}}; or amend the plan in a new task. It does not go back to the architect.')
 
-    def _retry_stage(self, conn, root, project, note):
+    def _retry_stage(self, conn, root, project, note, actor='human'):
         """Re-run only the stage the project stopped on: a new evidence_retry row supersedes the stopped one, which stays as history.
 
-        Bounded per stage and cycle, and refused while the stage is still running (no duplicate execution)."""
+        Bounded per stage and cycle, and refused while the stage is still running (no duplicate execution). The supervisor's retries have their
+        own bound and ledger, so an automatic retry never spends the retries a human has for the same stage."""
         keys = project.get('retry_keys', [])
         if not keys:
             raise ConfigurationError('retry_stage found no stopped stage to retry')
-        superseded, budgets = [], project.setdefault('stage_retries', {})
+        human = actor == 'human'
+        limit = MAX_STAGE_RETRIES if human else supervisor.SUPERVISOR_STAGE_RETRIES
+        superseded, budgets = [], project.setdefault('stage_retries' if human else 'supervisor_stage_retries', {})
         for token in keys:
             key, cycle = token.rsplit(':', 1)
             rows = self._controller._rows(conn, root, key, int(cycle))
@@ -1350,14 +1506,15 @@ class ProjectController:
             task = self._board.get_task(conn, rows[0]['task_id'])
             if task and task.status in ('triage', 'todo', 'ready', 'running'):
                 raise ConfigurationError('Stage ' + key + ' is still ' + task.status + ' (' + rows[0]['task_id'] + '); a retry would run it twice')
-            if budgets.get(token, 0) >= MAX_STAGE_RETRIES:
-                raise ConfigurationError('Stage ' + key + ' has used its ' + str(MAX_STAGE_RETRIES) + ' human stage retries; this needs a plan or tooling change, not another retry')
+            if budgets.get(token, 0) >= limit:
+                raise ConfigurationError('Stage ' + key + ' has used its ' + str(limit) + (' human' if human else ' automatic') + ' stage retries; this needs a plan or tooling change, not another retry')
             budgets[token] = budgets.get(token, 0) + 1
             superseded.append(dict(key=token, task_id=rows[0]['task_id'], evidence_retry=rows[0]['evidence_retry'], attempt=budgets[token]))
         if not superseded:
             return
-        project.setdefault('orchestration_log', []).append(dict(kind='human_stage_retry', stages=superseded, reason=note.strip()[:500], at=int(time.time())))
-        self._state.event(conn, root['root_id'], 'human_stage_retry', dict(stages=superseded, note=note[:500], execution_version=2))
+        kind = 'human_stage_retry' if human else 'autonomous_stage_retry'
+        project.setdefault('orchestration_log', []).append(dict(kind=kind, stages=superseded, reason=note.strip()[:500], at=int(time.time())))
+        self._state.event(conn, root['root_id'], kind, dict(stages=superseded, note=note[:500], execution_version=2))
 
     def _choose_task(self, conn, root, project, decided):
         """Which task a resume is about when tasks are parked. `park` parks the stopped task in progress (no budget or evidence changes) so independent tasks continue; `task`, or a resume from a
@@ -1394,6 +1551,680 @@ class ProjectController:
         project.setdefault('orchestration_log', []).append(dict(kind='task_unparked', task=pick, at=int(time.time())))
         self._state.event(conn, root['root_id'], 'task_unparked', dict(task=pick))
 
+    # ---- autonomous recovery (project_supervisor.py): what the Factory does itself before a stop waits for a human ----------------
+
+    RESOLUTION_DECISIONS = ('retry', 'amend_task', 'dismiss_findings', 'extra_repairs', 'replan', 'factory_defect', 'escalate_to_human')
+    NEVER_DISMISSED = ('security-reviewer', 'art-reviewer')   # security and art direction are never waived by the Factory itself
+    STAGE_SUFFIXES = ('implement', 'verify', 'conflict-check')
+    PROFILES = ('developer', 'artist', 'sound-designer', 'fixer', 'verifier', 'code-reviewer', 'security-reviewer', 'ui-ux-reviewer', 'art-reviewer', 'qa-tester')
+
+    def _autonomy(self):
+        return supervisor.settings(getattr(self._controller, 'autonomy', None))
+
+    @staticmethod
+    def _stop_stamp(terminal):
+        return hashlib.sha256(((terminal or {}).get('phase', '') + '|' + (terminal or {}).get('reason', '')).encode()).hexdigest()[:12]
+
+    def _stopped_task(self, project):
+        """The task a stop is about when it stopped in place (its work record is still current), else None."""
+        if not project.get('work'):
+            return None
+        if 'integration' in (project.get('resume_mode'), project.get('mode')):
+            return project.get('integration')
+        wanted = project.get('active_task')
+        return next((t for t in project['tasks'] if t['id'] == wanted), None) if wanted else None
+
+    @staticmethod
+    def _task_by_id(project, task_id):
+        if task_id == 'integration':
+            return project.get('integration')
+        return next((t for t in project.get('tasks', []) if t['id'] == task_id), None)
+
+    def _owns_key(self, project, task, key):
+        """Whether a stage key belongs to this task (task ids share prefixes: 'game' and 'game-loop')."""
+        prefix = self._prefix(project, task) + '-'
+        if not key.startswith(prefix):
+            return False
+        rest = key[len(prefix):]
+        return rest in self.STAGE_SUFFIXES or rest in self.PROFILES or (rest.startswith('repair-') and rest[7:] in self.PROFILES)
+
+    def _supervise(self, conn, root, definition, context, project):
+        """Called where a non-delivered stop would wait for a human. True when a bounded recovery put the project back to work."""
+        if not self._autonomy():
+            return False
+        terminal = project.get('terminal') or {}
+        if terminal.get('phase') not in ('blocked', 'human_review'):
+            return False
+        book = supervisor.ledger(project)
+        book.pop('waiting', None)
+        stamp = self._stop_stamp(terminal)
+        if self._updated_since_hand_over(book, stamp):
+            # The Factory was redeployed after this stop went to a human, and the stop was a Factory defect or a failure outside the work: the fix
+            # is new information, so the per-stop attempts start again (the run's hard cap does not). A stop that needs a person is never retried here.
+            handed = book['brief']
+            supervisor.new_epoch(project)
+            project['terminal'] = terminal = {k: v for k, v in terminal.items() if k != 'supervised'}
+            supervisor.record(project, dict(action='factory_update', category=handed['category'], task=handed.get('task'),
+                                            detail='Factory deploy ' + str(supervisor.FACTORY_DEPLOY) + ' was installed after this stop; the Factory tries it again.'))
+        if terminal.get('supervised') == 'exhausted':
+            task = self._stopped_task(project)
+            task_id = task['id'] if task else next((a['task'] for a in reversed(book['actions']) if a.get('task')), None)   # a stall: the parked task last worked on
+            if (book.get('brief') or {}).get('stop') != stamp:
+                self._hand_over(project, terminal.get('category') or supervisor.classify(terminal['reason'].split(' | ')[0]), terminal['reason'], task_id,
+                                'the automatic attempts and the AI resolution did not resolve it')
+            book['seen'] = stamp
+            return False
+        reason = terminal.get('reason', '')
+        if supervisor.classify(reason) == 'stall':
+            parked = project.get('parked') or {}
+            outcomes = []
+            for task_id in [t['id'] for t in project['tasks'] if t['id'] in parked]:
+                entry = parked[task_id]
+                outcome = self._act(conn, root, project, entry.get('category') or supervisor.classify(entry['reason']), entry['reason'], task_id, entry.get('last_node'), entry)
+                if outcome is True:
+                    return True
+                outcomes.append((task_id, entry, outcome))
+            human = next((o for o in outcomes if o[2][0] == 'human'), None)
+            if human:
+                others = '; '.join(f'{t} ({o[1]})' for t, _, o in outcomes if t != human[0])
+                self._hand_over(project, human[1].get('category') or supervisor.classify(human[1]['reason']), human[1]['reason'], human[0], human[2][1] + (' | Also parked: ' + others if others else ''))
+            elif outcomes:
+                self._wait(project, outcomes[0][2][1])
+            else:
+                self._hand_over(project, 'stall', reason, None, 'the remaining tasks wait on a dependency that can never be satisfied')
+            return False
+        task = self._stopped_task(project)
+        category = terminal.get('category') or supervisor.classify(reason)   # an AI resolution may have found the stop to be a Factory defect
+        outcome = self._act(conn, root, project, category, reason, task['id'] if task else None, project.get('last_node'), None)
+        if outcome is True:
+            return True
+        if outcome[0] == 'wait':
+            self._wait(project, outcome[1])
+        else:
+            self._hand_over(project, category, reason, task['id'] if task else None, outcome[1])
+        return False
+
+    def _hand_over(self, project, category, reason, task_id, why):
+        book = supervisor.ledger(project)
+        stamp = self._stop_stamp(project.get('terminal'))
+        book['brief'] = supervisor.brief(category, reason, project, task_id, dict(why=why, stop=stamp, factory=supervisor.FACTORY_DEPLOY))
+        book['seen'] = stamp
+        supervisor.record(project, dict(action='human', category=category, task=task_id, detail=why[:300], problem=str(reason or '')[:300]))   # problem: the improvement backlog's key
+
+    def _wait(self, project, why):
+        book = supervisor.ledger(project)
+        stamp = self._stop_stamp(project.get('terminal'))
+        now = int(time.time())
+        book['waiting'] = dict(reason=why, since=now, retry_after=now + 600, stop=stamp)
+        book['seen'] = stamp
+        last = book['actions'][-1] if book['actions'] else {}
+        if last.get('action') != 'wait' or last.get('detail') != why[:300]:
+            supervisor.record(project, dict(action='wait', category='rate_limit', detail=why[:300]))
+
+    def _stop_text(self, project):
+        """The root's stop reason: what kind of stop this is for the owner, then the controller's own reason."""
+        terminal = project['terminal']
+        book = project.get('supervisor') or {}
+        if not self._autonomy():
+            return terminal['reason']
+        if book.get('waiting'):
+            return 'Waiting, no action needed (the Factory resumes by itself): ' + book['waiting']['reason'] + ' | ' + terminal['reason']
+        if book.get('brief'):
+            return supervisor.human_reason(book['brief']['category'], terminal['reason'])
+        return terminal['reason']
+
+    def _act(self, conn, root, project, category, reason, task_id, token, parked):
+        """Choose and apply one bounded recovery for this stop: True when the project is back at work, else ('human'|'wait', why)."""
+        if category in ('human', 'stall'):
+            return ('human', supervisor.PLAIN.get(category, category))
+        if category == 'controller' and (not supervisor.FACTORY_DEPLOY or (parked or project.get('terminal') or {}).get('factory') == supervisor.FACTORY_DEPLOY):
+            return ('human', supervisor.PLAIN['controller'])   # a Factory defect needs a fixed Factory first; after the next deploy it is tried once more
+        actions_left, resolutions_left = supervisor.budget_left(project)
+        if actions_left <= 0:
+            return ('human', 'the automatic recovery budget of this run is spent')
+        sig = supervisor.signature(category, task_id, token, reason)
+        step = category
+        if supervisor.attempts(project, sig) >= supervisor.ATTEMPTS.get(category, 0):
+            step = supervisor.FALLBACK.get(category)
+            if not step:
+                return ('human', str(supervisor.ATTEMPTS.get(category, 0)) + ' automatic attempt(s) did not fix it')
+            sig += '>' + step
+            if supervisor.attempts(project, sig) >= supervisor.ATTEMPTS.get(step, 0):
+                return ('human', 'the automatic attempts and the AI resolution did not fix it')
+        used = supervisor.attempts(project, sig)
+        plan = self._playbook(project, step, reason, task_id, token, used, parked)
+        if not isinstance(plan, dict):
+            return plan
+        if plan['action'] == 'resolve':
+            if resolutions_left <= 0:
+                return ('human', 'the AI resolution budget of this run is spent')
+            supervisor.spend(project, sig)
+            self._begin_resolution(conn, root, project, category, reason, task_id, token, sig, parked)
+            return True
+        decisions = dict(plan.get('decisions') or {})
+        if parked is not None:
+            decisions['task'] = task_id
+        note = 'Factory supervisor (' + supervisor.PLAIN.get(category, category) + '): ' + plan['note']
+        supervisor.spend(project, sig)
+        applied = self._apply_decisions(conn, root, project, note, decisions, plan.get('reevaluate', False), plan.get('escalate') or {}, task_id, force=plan.get('force', False))
+        if applied is not True:
+            supervisor.record(project, dict(action='failed', category=category, task=task_id, signature=sig, detail=('could not ' + plan['action'] + ': ' + applied)[:300]))
+            return ('human', 'the automatic ' + plan['action'] + ' could not be applied (' + applied[:200] + ')')
+        entry = supervisor.record(project, dict(action=plan['action'], category=category, step=step, task=task_id, signature=sig, stage=token,
+                                                detail=plan['note'][:300], escalations=dict(plan.get('escalate') or {})))
+        self._state.event(conn, root['root_id'], 'autonomous_recovery', entry)
+        return True
+
+    def _playbook(self, project, step, reason, task_id, token, used, parked):
+        """The deterministic recovery for a category: a plan dict, or ('human'|'wait', why)."""
+        stage = supervisor.stage_of(token)
+        key = stage[0] if stage else None
+        level = ((project.get('escalations') or {}).get(key) or {}).get('level', 0) if key else 0
+        task = self._task_by_id(project, task_id) if task_id else None
+        if step == 'rate_limit':
+            if key and level > 0:
+                return dict(action='deescalate', decisions={'retry_stage': True}, escalate={key: level - 1}, force=True,
+                            note='The stronger model this stage was moved to hit its provider limit; the stage runs again one rung lower.')
+            since = (parked or project.get('terminal') or {}).get('at')
+            if key and since is not None and time.time() - since >= 600:
+                return dict(action='retry', decisions={'retry_stage': True}, note='The provider limit that stopped this stage was hit over ten minutes ago; the stage runs again.')
+            return ('wait', 'a model provider hit its usage limit on ' + (key or 'a stage') + '; the Factory retries by itself when it clears')
+        if step == 'configuration':
+            if key and level > 0:
+                return dict(action='deescalate', decisions={'retry_stage': True}, escalate={key: 0}, force=True,
+                            note="The provider refused the stronger model this stage was moved to; the stage runs again on the profile's own model.")
+            return ('human', 'a model provider refused the credentials or the model configured for this profile')
+        if step == 'controller':
+            return dict(action='retry', decisions={'retry_stage': True},
+                        note='This stop was a Factory defect (' + reason[:200] + '). A newer Factory has been deployed since, so the stopped work runs again on it.')
+        if not key and step in ('infrastructure', 'environment', 'worker_quality'):
+            return ('human', 'no stopped stage is recorded that could run again')
+        if step == 'infrastructure':
+            return dict(action='retry', decisions={'retry_stage': True},
+                        note='The previous attempt failed outside the work itself (' + reason[:240] + '). The stage runs again unchanged.')
+        if step == 'environment':
+            found = supervisor.probe_tools(reason)
+            if not found:
+                return ('human', 'a tool or engine this check needs is not available on this machine')
+            return dict(action='escalate', decisions={'retry_stage': True}, escalate={key: level + 1},
+                        note='This machine has the tools the stage reported missing: ' + '; '.join(f'{k} at {v}' for k, v in sorted(found.items()))
+                             + '. Use them. A missing tool is never a pass, and these are not missing.')
+        if step == 'worker_quality':
+            decisions = {'retry_stage': True}
+            if self._exhausted_handoffs(project, token):
+                decisions['extra_handoff_retries'] = 1
+            return dict(action='escalate', decisions=decisions, escalate={key: level + 1},
+                        note='This stage returned an unusable result more than once (' + reason[:240] + '). It runs again on a stronger model: '
+                             'read the rejection on your card and fix exactly that.')
+        if step == 'plan_validation':
+            current = ((project.get('escalations') or {}).get('project-architect') or {}).get('level', 0)
+            return dict(action='escalate', decisions={'extra_handoff_retries': 1}, escalate={'project-architect': current + 1},
+                        note='The plan failed the structural check after its corrections. A stronger model corrects it: fix exactly the listed validation errors and keep every valid part.')
+        if step == 'repair_limit':
+            if not task or task_id == 'integration' and not project.get('work') or not (project.get('work') or parked):
+                return ('human', 'no task in progress that more repairs could go to')
+            prefix = self._prefix(project, task)
+            escalate = {prefix + '-repair-' + p: used + 1 for p in {'fixer', 'artist', 'sound-designer', task['owner']}}
+            if used >= 1:
+                escalate[prefix + '-verify'] = 1   # the second extension also re-checks with a stronger verifier
+            return dict(action='extra_repairs', decisions={'extra_repairs': 1}, escalate=escalate,
+                        note='The repair budget ran out with findings left. One more repair runs on a stronger model: fix the root cause of each remaining '
+                             'finding, not its symptom, and never reduce what the task must deliver.')
+        if step == 'judgment':
+            return dict(action='resolve')
+        return ('human', 'no automatic recovery exists for this stop')
+
+    @staticmethod
+    def _exhausted_handoffs(project, token):
+        tries = project.get('handoff_retries', {})
+        stage = supervisor.stage_of(token)
+        plan = (project.get('plan_validation_retries') or {}).get(str(stage[1])) if stage and stage[0] == 'project-architect' else 0
+        return tries.get(token, 0) >= MAX_HANDOFF_RETRIES or tries.get(str(token) + ':scan', 0) >= MAX_SCAN_RETRIES or (plan or 0) >= MAX_PLAN_VALIDATION_RETRIES
+
+    def _apply_decisions(self, conn, root, project, note, decisions, reevaluate, escalate, task_id, amend=None, force=False):
+        """Apply a supervisor decision through the audited human path, atomically: on any refusal nothing changes. True, or the refusal."""
+        try:
+            decided = normalize_decisions(decisions, note)
+        except ConfigurationError as exc:
+            return str(exc)
+        trial = copy.deepcopy(project)
+        nested = conn.in_transaction
+        if nested:
+            conn.execute('SAVEPOINT factory_supervisor')
+        try:
+            self._choose_task(conn, root, trial, decided)
+            if amend:
+                self._amend_task(conn, root, trial, task_id, amend, note)
+            self._apply_recovery(conn, root, trial, note, decided, decisions, reevaluate, 'supervisor', (trial.get('terminal') or {}).get('phase'))
+            for key, level in escalate.items():
+                self._escalate(conn, root, trial, key, level, task_id, note, force)
+        except (ConfigurationError, KeyError, StopIteration) as exc:
+            if nested:
+                conn.execute('ROLLBACK TO factory_supervisor')
+                conn.execute('RELEASE factory_supervisor')
+            return str(exc) or type(exc).__name__
+        if nested:
+            conn.execute('RELEASE factory_supervisor')
+        trial.setdefault('orchestration_log', []).append(dict(kind='autonomous_resume', reevaluate=bool(reevaluate), retry_keys=list(trial.get('retry_keys', [])), at=int(time.time())))
+        project.clear()
+        project.update(trial)
+        return True
+
+    def _escalate(self, conn, root, project, key, level, task_id, note, force=False):
+        """Run a stage key on a stronger (or, with force, weaker) rung of its model ladder. The model resolver applies it per card."""
+        book = project.setdefault('escalations', {})
+        previous = (book.get(key) or {}).get('level', 0)
+        level = max(0, min(int(level), model_ladder.MAX_LEVEL))
+        if not force:
+            level = max(level, previous)
+        if level == previous:
+            return
+        if level == 0:
+            book.pop(key, None)
+        else:
+            book[key] = dict(level=level, task=task_id, reason=note[:300], at=int(time.time()))
+        entry = dict(kind='model_escalation', key=key, level=level, previous=previous, task=task_id, at=int(time.time()))
+        project.setdefault('orchestration_log', []).append(entry)
+        self._state.event(conn, root['root_id'], 'model_escalation', entry)
+
+    @staticmethod
+    def _drop_escalations(project, task_id):
+        """A task passed: its stronger models and its AI guidance end with it."""
+        book = project.get('escalations') or {}
+        for key in [k for k, v in book.items() if v.get('task') == task_id]:
+            del book[key]
+        (project.get('task_guidance') or {}).pop(task_id, None)
+
+    @staticmethod
+    def _keep_passed_tasks(project, tasks):
+        """A replan may not change a task that already passed: its output was verified against that definition. The Factory, not the
+        architect, holds the definition. It may have amended the task before the task passed, and the architect's own earlier plan does not
+        show the amendment (snake, 2026-12-08: an exact copy of art-style-bible as first planned stopped the whole run). So the stored task,
+        with its amendment record, is kept when the plan carries it unchanged or as a version the Factory itself replaced. Any other change,
+        or a passed task the plan dropped, is a plan error the architect corrects with the exact text. Returns (tasks, errors, kept_stale)."""
+        stored = {t['id']: t for t in project.get('tasks') or []}
+        earlier = {}
+        for record in project.get('amendments') or []:
+            earlier.setdefault(record.get('task'), []).append(record.get('previous') or {})
+        position = {t['id']: i for i, t in enumerate(tasks)}
+        result, errors, kept = list(tasks), [], []
+        for done in project.get('completed') or []:
+            task_id = done.get('id')
+            if task_id == 'integration' or task_id not in stored:
+                continue
+            mine = {k: v for k, v in stored[task_id].items() if k != 'amended'}
+            if task_id not in position:
+                errors.append(f'{task_id}: this task already passed and the plan dropped it; keep it unchanged, as your earlier plan defined it')
+                continue
+            theirs = tasks[position[task_id]]
+            versions = [mine]
+            for previous in earlier.get(task_id, []):
+                version = {k: v for k, v in mine.items() if k != 'preserve'}
+                version['description'] = previous.get('description', '')
+                if previous.get('preserve'):
+                    version['preserve'] = previous['preserve']
+                versions.append(version)
+            if theirs in versions:
+                result[position[task_id]] = stored[task_id]
+                if theirs != mine:
+                    kept.append(task_id)
+                continue
+            changed = sorted(k for k in set(mine) | set(theirs) if mine.get(k) != theirs.get(k))
+            errors.append(f'{task_id}: this task already passed, so a replan must keep it unchanged, but the plan changed its {", ".join(changed)}. '
+                          f'Put new work in a new task. The passed task, to copy exactly: {json.dumps(mine, sort_keys=True)}')
+        return result, errors, kept
+
+    def _amend_task(self, conn, root, project, task_id, amend, note):
+        """A validated amendment of one unfinished task's description (and preserve list). Recorded with the text it replaced."""
+        task = next((t for t in project['tasks'] if t['id'] == task_id), None)
+        if task is None or task_id in {t['id'] for t in project['completed']}:
+            raise ConfigurationError('Only a task of the plan that has not passed can be amended')
+        previous = dict(description=task.get('description', ''), preserve=task.get('preserve'))
+        task['description'] = amend['description']
+        if 'preserve' in amend:
+            if amend['preserve']:
+                task['preserve'] = amend['preserve']
+            else:
+                task.pop('preserve', None)
+        task['amended'] = dict(by='supervisor', reason=note[:400], at=int(time.time()))
+        record = dict(task=task_id, previous=previous, description=task['description'], preserve=task.get('preserve'), note=note[:500], at=int(time.time()))
+        project.setdefault('amendments', []).append(record)
+        self._state.event(conn, root['root_id'], 'task_amended', record)
+
+    def _begin_resolution(self, conn, root, project, category, reason, task_id, token, sig, parked):
+        """Put the project in 'resolving': one strong-model stage diagnoses the stop and picks one decision from a closed menu."""
+        config = self._autonomy()
+        book = supervisor.ledger(project)
+        epoch = str(book['epoch'])
+        book['resolutions'][epoch] = book['resolutions'].get(epoch, 0) + 1
+        book['resolution_count'] = book.get('resolution_count', 0) + 1
+        key = 'project-resolve-' + str(book['resolution_count'])
+        dossier = self._dossier(conn, root, project, category, reason, task_id, token, parked)
+        project['resolving'] = dict(n=book['resolution_count'], key=key, signature=sig, category=category, reason=reason[:4000], task=task_id,
+                                    parked=parked is not None, token=token, terminal=project.pop('terminal'), resume_mode=project.get('resume_mode'),
+                                    at=int(time.time()), invalid=0, dossier=dossier)
+        project.pop('retro', None)
+        project.update(mode='resolving', active_keys=[])
+        self._escalate(conn, root, project, key, config['resolver_level'], None, 'AI resolution', force=True)
+        entry = supervisor.record(project, dict(action='resolve', category=category, task=task_id, signature=sig, stage=token, detail=('AI resolution started: ' + reason)[:300]))
+        self._state.event(conn, root['root_id'], 'autonomous_resolution_started', dict(entry, key=key))
+
+    def _current_blocking(self, project, task_id):
+        gate = next((h for h in reversed(project.get('history', [])) if h.get('task') == task_id and h.get('blocking')), None)
+        if gate:
+            return [str(b) for b in gate['blocking']]
+        work = project.get('work') if project.get('active_task') == task_id else ((project.get('parked') or {}).get(task_id) or {}).get('work') or {}
+        return [str(b) for b in (work or {}).get('blocking') or []]
+
+    def _dossier(self, conn, root, project, category, reason, task_id, token, parked):
+        """Everything the resolver needs, in one place: the stop, the task, what was tried, the evidence files and the plans."""
+        task = self._task_by_id(project, task_id) if task_id else None
+        work = (parked or {}).get('work') if parked is not None else project.get('work')
+        evidence = []
+        for h in reversed(project.get('history', [])):
+            key = h.get('key') or ''
+            if (task and not self._owns_key(project, task, key)) or (not task and not key.startswith('project-')) or key.startswith('project-resolve'):
+                continue
+            evidence.append({k: h[k] for k in ('key', 'profile', 'task_id', 'cycle', 'verdict', 'reason', 'findings', 'failed_checks', 'artifacts') if h.get(k)})
+            if len(evidence) >= 12:
+                break
+        stopped = None
+        stage = supervisor.stage_of(token)
+        if stage:
+            rows = self._controller._rows(conn, root, stage[0], stage[1])
+            if rows:
+                run = None
+                try:
+                    run = self._board.get_run(conn, rows[0].get('active_run_id')) if rows[0].get('active_run_id') else None
+                except Exception:
+                    run = None
+                meta = getattr(run, 'metadata', None) or {}
+                stopped = dict(key=stage[0], cycle=stage[1], task_id=rows[0]['task_id'], summary=str(getattr(run, 'summary', '') or '')[:600],
+                               blocked_reason=str(meta.get('blocked_reason') or '')[:1500], plan_defect=str(meta.get('plan_defect') or '')[:800],
+                               tool_defect=str(meta.get('tool_defect') or '')[:800], spec_conflicts=meta.get('spec_conflicts') or [],
+                               findings=meta.get('findings') or [], artifacts=meta.get('artifacts') or [])
+        grants = project.get('replan_grants', {})
+        return dict(stop=dict(reason=reason[:3000], category=category, meaning=supervisor.PLAIN.get(category, '')), task=task,
+                    task_state=dict(step=(work or {}).get('step'), cycle=(work or {}).get('cycle'), repairs_used=list(budget_used(work)) if work else None,
+                                    extra_repairs=(work or {}).get('extra_repairs', 0), blocking=self._current_blocking(project, task_id) if task_id else []),
+                    stopped_stage=stopped, evidence=list(reversed(evidence)),
+                    already_tried=[a for a in supervisor.ledger(project)['actions'] if a.get('task') == task_id][-10:],
+                    plans=[dict(profile=p['profile'], path=p.get('path')) for p in project.get('plans', [])],
+                    constraints=[{k: c[k] for k in ('id', 'kind', 'reason', 'preserve', 'paths', 'colors', 'rules') if c.get(k)} for c in constraints_of(project, task_id)],
+                    waivers=[{k: w[k] for k in ('id', 'path', 'source', 'claim', 'reason') if w.get(k)} for w in project.get('waivers', [])],
+                    rulings=finding_rulings.card_view(project, task_id) if task_id else [],
+                    completed_tasks=[t['id'] for t in project.get('completed', [])], parked_tasks=sorted(project.get('parked') or {}),
+                    replans_left=max(0, MAX_REPLANS + grants.get('granted', 0) - project.get('replans', 0)))
+
+    def _resolve(self, conn, root, definition, context, project):
+        resolving = project['resolving']
+        config = self._autonomy() or supervisor.settings(True)
+        node = self._node(conn, root, definition, context, project, resolving['key'], 'prepare', config['resolver_profile'], RESOLVE, self._inputs(project), cycle=0)
+        if not node:
+            return False
+        row, result = node
+        try:
+            decision = self._check_resolution(project, resolving, retained_json(result.metadata['artifacts'], 'resolution.json'), context)
+        except ConfigurationError as exc:
+            if resolving['invalid'] < 1:
+                # One correction with the exact reason, like any malformed handoff; a second unusable resolution goes to a human.
+                resolving['invalid'] += 1
+                project.setdefault('handoff_rejections', {})[resolving['key']] = dict(attempt=1, max_attempts=2, rejected_task=row['task_id'], reason='resolution.json rejected: ' + str(exc),
+                    instruction='Correct resolution.json so it can be applied (the reason says exactly what is wrong), keep your diagnosis, and attach RESOLUTION.md and resolution.json again.')
+                project.setdefault('retry_keys', []).append(resolving['key'] + ':0')
+                self._state.event(conn, root['root_id'], 'handoff_rejected', dict(key=resolving['key'], task_id=row['task_id'], reason=str(exc)[:600], attempt=1))
+                return True
+            raise ConfigurationError('The resolution could not be applied: ' + str(exc))
+        return self._apply_resolution(conn, root, project, resolving, decision, row, result)
+
+    def _check_resolution(self, project, resolving, document, context):
+        """Deterministic guardrails on the resolver's decision. Returns the normalized decision; ConfigurationError says what is wrong."""
+        if not isinstance(document, dict) or document.get('schema') != 'factory-resolution/v1':
+            raise ConfigurationError('resolution.json must be an object with "schema": "factory-resolution/v1"')
+        kind = document.get('decision')
+        if kind not in self.RESOLUTION_DECISIONS:
+            raise ConfigurationError('"decision" must be one of: ' + ', '.join(self.RESOLUTION_DECISIONS))
+        diagnosis = document.get('diagnosis')
+        if not isinstance(diagnosis, str) or len(diagnosis.strip()) < 40:
+            raise ConfigurationError('"diagnosis" must state the root cause in at least 40 characters')
+        task_id = resolving.get('task')
+        if document.get('task') not in (None, '', task_id):
+            raise ConfigurationError('"task" must be ' + json.dumps(task_id) + ', the task this stop is about')
+        escalate = document.get('escalate', 0)
+        if type(escalate) is not int or not 0 <= escalate <= model_ladder.MAX_LEVEL:
+            raise ConfigurationError('"escalate" is 0, 1 or 2 (rungs above the stage\'s own model)')
+        found = dict(decision=kind, diagnosis=diagnosis.strip()[:3000], escalate=escalate)
+        if kind in ('retry', 'amend_task', 'extra_repairs', 'dismiss_findings'):
+            note = document.get('note_to_worker')
+            if not isinstance(note, str) or len(note.strip()) < 20:
+                raise ConfigurationError('"note_to_worker" must tell the next attempt what to do differently (20+ characters)')
+            found['note'] = note.strip()[:2000]
+        if kind in ('amend_task', 'extra_repairs', 'dismiss_findings') and not task_id:
+            raise ConfigurationError(kind + ' needs a task, and this stop is not about one')
+        if kind in ('retry', 'amend_task') and not supervisor.stage_of(resolving.get('token')):
+            raise ConfigurationError(kind + ' re-runs the stopped stage, and no stopped stage is recorded; choose replan or escalate_to_human')
+        amend = document.get('amend')
+        if kind == 'amend_task' and not isinstance(amend, dict):
+            raise ConfigurationError('amend_task needs "amend": {"description": "..."}')
+        if amend is not None:
+            if kind not in ('amend_task', 'retry', 'extra_repairs'):
+                raise ConfigurationError('"amend" goes with amend_task, retry or extra_repairs only')
+            found['amend'] = self._check_amendment(project, task_id, amend)
+        if kind == 'extra_repairs':
+            repairs = document.get('repairs', 1)
+            if type(repairs) is not int or not 1 <= repairs <= 2:
+                raise ConfigurationError('"repairs" is 1 or 2')
+            work = project.get('work') if project.get('active_task') == task_id else ((project.get('parked') or {}).get(task_id) or {}).get('work')
+            if not work:
+                raise ConfigurationError('extra_repairs needs the task in progress or parked; it is neither')
+            found['repairs'] = repairs
+        if kind == 'dismiss_findings':
+            found['rulings'] = self._check_dismissals(project, task_id, document.get('dismiss'), context)
+        if kind == 'replan':
+            reason = document.get('reason')
+            if not isinstance(reason, str) or len(reason.strip()) < 40:
+                raise ConfigurationError('replan needs "reason": what the plan gets wrong (40+ characters)')
+            found['reason'] = reason.strip()[:2000]
+        if kind == 'escalate_to_human':
+            found['human'] = self._check_human(document.get('human'))
+        if kind == 'factory_defect':
+            found['defect'] = self._check_defect(document.get('defect'))
+        return found
+
+    def _check_amendment(self, project, task_id, amend):
+        if not isinstance(amend, dict) or set(amend) - {'description', 'preserve'}:
+            raise ConfigurationError('"amend" may change only "description" and "preserve": a task\'s id, owner, dependencies, needs and visual requirements are fixed')
+        task = next((t for t in project['tasks'] if t['id'] == task_id), None)
+        if task is None or task_id in {t['id'] for t in project['completed']}:
+            raise ConfigurationError('only a task of the plan that has not passed can be amended')
+        description = amend.get('description')
+        if not isinstance(description, str) or not 40 <= len(description.strip()) <= 6000:
+            raise ConfigurationError('"amend.description" is the whole corrected task description, 40 to 6000 characters')
+        found = dict(description=description.strip())
+        if 'preserve' in amend:
+            preserve = amend['preserve']
+            if not isinstance(preserve, list) or len(preserve) > 20 or any(not isinstance(p, str) or not p.strip() or p.strip() in ('*', '**', '**/*', '/', '.', './')
+                                                                          or p.strip().startswith('/') or '..' in p.split('/') for p in preserve):
+                raise ConfigurationError('"amend.preserve" lists up to 20 concrete project paths or narrow globs')
+            found['preserve'] = sorted({p.strip() for p in preserve})
+        if refs.authoritative(project.get('reference_records', [])):
+            clash = refs.find_contradictions(project['reference_records'], {'amended task ' + task_id: found['description']})
+            if clash:
+                raise ConfigurationError('the amended description contradicts approved reference requirements: ' + self._describe(clash))
+        return found
+
+    def _check_dismissals(self, project, task_id, items, context):
+        if not isinstance(items, list) or not 1 <= len(items) <= 5:
+            raise ConfigurationError('"dismiss" lists 1 to 5 findings')
+        blocking = self._current_blocking(project, task_id)
+        rulings = []
+        for item in items:
+            if not isinstance(item, dict) or set(item) - {'finding', 'path', 'claim', 'reason', 'evidence'}:
+                raise ConfigurationError('each dismiss entry is {"finding", "path", "claim", "reason", "evidence"}')
+            ref = item.get('finding')
+            match = next((b for b in blocking if isinstance(ref, str) and ref.strip() and b.startswith(ref.strip())), None)
+            if not match:
+                raise ConfigurationError('dismiss names a finding that does not block this task now: ' + str(ref)[:80] + ' (blocking: ' + '; '.join(b[:70] for b in blocking[:6]) + ')')
+            source = match.split(':', 1)[0]
+            if source in self.NEVER_DISMISSED:
+                raise ConfigurationError(source + ' findings are never dismissed automatically; they need a human')
+            path = file_of(match)
+            if not path or item.get('path') != path:
+                raise ConfigurationError('dismiss "path" must be the file the finding cites: ' + str(path))
+            claim = item.get('claim')
+            if not isinstance(claim, list) or not 1 <= len(claim) <= 5 or any(not isinstance(t, str) or len(t.strip()) < 3 or t.strip().lower() not in match.lower() for t in claim):
+                raise ConfigurationError('dismiss "claim" lists 1 to 5 terms (3+ characters) that appear in the finding text')
+            rulings.append(dict(task=task_id, paths=[path], source=source, claim=[t.strip() for t in claim], verdict='false_positive',
+                                reason=item.get('reason'), evidence=item.get('evidence')))
+        finding_rulings.normalize_rulings(rulings, 'AI resolution', context['project_dir'])   # a bad entry is reported to the resolver now
+        return rulings
+
+    @staticmethod
+    def _check_human(value):
+        if not isinstance(value, dict):
+            raise ConfigurationError('escalate_to_human needs "human": {"question", "context", "options", "recommendation"}')
+        question, context, options, recommendation = value.get('question'), value.get('context'), value.get('options'), value.get('recommendation')
+        if not isinstance(question, str) or len(question.strip()) < 10 or not isinstance(context, str) or len(context.strip()) < 20:
+            raise ConfigurationError('"human.question" (10+ characters) and "human.context" (20+ characters) are required')
+        if not isinstance(options, list) or not 2 <= len(options) <= 4 or any(not isinstance(o, dict) or not isinstance(o.get('label'), str) or len(o['label'].strip()) < 3
+                                                                                or not isinstance(o.get('consequence'), str) or len(o['consequence'].strip()) < 5 for o in options):
+            raise ConfigurationError('"human.options" lists 2 to 4 {"label", "consequence"}')
+        if not isinstance(recommendation, str) or len(recommendation.strip()) < 10:
+            raise ConfigurationError('"human.recommendation" says which option and why (10+ characters)')
+        return dict(question=question.strip()[:500], context=context.strip()[:3000], recommendation=recommendation.strip()[:1000],
+                    options=[dict(label=o['label'].strip()[:120], consequence=o['consequence'].strip()[:400]) for o in options])
+
+    @staticmethod
+    def _check_defect(value):
+        if not isinstance(value, dict) or any(not isinstance(value.get(k), str) for k in ('where', 'what', 'fix')):
+            raise ConfigurationError('factory_defect needs "defect": {"where", "what", "fix"}')
+        where, what, fix = (value[k].strip() for k in ('where', 'what', 'fix'))
+        if len(where) < 3 or len(what) < 40 or len(fix) < 20:
+            raise ConfigurationError('"defect.where" names the Factory file, tool or card text at fault (3+ characters), "defect.what" says what is wrong '
+                                     '(40+ characters) and "defect.fix" the change that would fix it (20+ characters)')
+        return dict(where=where[:300], what=what[:1000], fix=fix[:1000])
+
+    def _apply_resolution(self, conn, root, project, resolving, decision, row, result):
+        report = next((a for a in result.metadata.get('artifacts', []) if Path(a).name.startswith('RESOLUTION') and Path(a).suffix == '.md'), None)
+        project.pop('resolving', None)
+        (project.get('escalations') or {}).pop(resolving['key'], None)   # the resolver's stronger model ends with its resolution
+        project.update(terminal=resolving['terminal'], resume_mode=resolving['resume_mode'], mode='retro')
+        task_id, kind = resolving['task'], decision['decision']
+        base = dict(category=resolving['category'], task=task_id, signature=resolving['signature'], resolver_task=row['task_id'], decision=kind,
+                    diagnosis=decision['diagnosis'][:600], report=report)
+        if kind == 'escalate_to_human':
+            human = decision['human']
+            project['terminal'] = dict(project['terminal'], supervised='exhausted')
+            book = supervisor.ledger(project)
+            book['brief'] = supervisor.brief(resolving['category'], resolving['reason'], project, task_id,
+                                             dict(why='the AI resolution judged this a decision for you', diagnosis=decision['diagnosis'], question=human['question'],
+                                                  context=human['context'], choices=human['options'], recommendation=human['recommendation'], report=report,
+                                                  stop=self._stop_stamp(project['terminal']), ai_decision=True, factory=supervisor.FACTORY_DEPLOY))
+            entry = supervisor.record(project, dict(action='human', **base, detail=('AI resolution: ' + human['question'])[:300], problem=resolving['reason'][:300]))
+            self._state.event(conn, root['root_id'], 'autonomous_resolution', entry)
+            return True
+        if kind == 'factory_defect':
+            # The Factory's own code, tool or instructions are wrong, so no decision on the menu can work. That is not a question for the owner:
+            # the stop is recorded as a Factory defect, which waits for a fixed Factory and runs the stopped stage again by itself after the next
+            # deploy (snake, 2026-12-08: an escalation for a controller defect stayed stopped after the fix was deployed until someone resumed it).
+            defect, parked = decision['defect'], project.get('parked') or {}
+            if resolving['parked'] and task_id in parked:
+                parked[task_id]['category'] = 'controller'
+            else:
+                project['terminal'] = dict(project['terminal'], category='controller')
+            project['terminal'] = dict(project['terminal'], supervised='exhausted')
+            book = supervisor.ledger(project)
+            book['brief'] = supervisor.brief('controller', resolving['reason'], project, task_id,
+                                             dict(why='the AI resolution found a defect in the Factory itself, so no recovery decision could work', diagnosis=decision['diagnosis'],
+                                                  defect=defect, report=report, stop=self._stop_stamp(project['terminal']), factory=supervisor.FACTORY_DEPLOY))
+            what = 'Factory defect (AI resolution): ' + defect['what']
+            entry = supervisor.record(project, dict(action='human', **dict(base, category='controller'), detail=what[:300], problem=what[:300]))
+            self._state.event(conn, root['root_id'], 'autonomous_resolution', entry)
+            return True
+        note = 'Factory supervisor (AI resolution): ' + decision['diagnosis'][:700] + (' Next: ' + decision['note'] if decision.get('note') else '')
+        if kind == 'replan':
+            outcome = self._apply_replan(conn, root, project, task_id, decision['reason'], note)
+        else:
+            decisions, reevaluate, escalate = {}, False, {}
+            stage = supervisor.stage_of(resolving['token'])
+            if resolving['parked']:
+                decisions['task'] = task_id
+            if kind in ('retry', 'amend_task'):
+                decisions['retry_stage'] = True
+                if stage and decision['escalate']:
+                    escalate[stage[0]] = decision['escalate']
+            elif kind == 'extra_repairs':
+                decisions['extra_repairs'] = decision['repairs']
+                if decision['escalate']:
+                    task = self._task_by_id(project, task_id)
+                    prefix = self._prefix(project, task)
+                    escalate = {prefix + '-repair-' + p: decision['escalate'] for p in {'fixer', 'artist', 'sound-designer', task['owner']}}
+            elif kind == 'dismiss_findings':
+                decisions['rulings'] = decision['rulings']
+                reevaluate = True
+            outcome = self._apply_decisions(conn, root, project, note, decisions, reevaluate, escalate, task_id, amend=decision.get('amend'))
+        if outcome is not True:
+            project['terminal'] = dict(project['terminal'], supervised='exhausted',
+                                       reason=project['terminal']['reason'] + ' | The AI resolution (' + kind + ') could not be applied: ' + outcome[:400])
+            entry = supervisor.record(project, dict(action='resolution_failed', **base, detail=outcome[:300]))
+            self._state.event(conn, root['root_id'], 'autonomous_resolution_failed', entry)
+            return True
+        if task_id and decision.get('note') and kind != 'replan':
+            # The diagnosis and what to do differently stay on every card of this task until it passes; a later automatic retry's own note
+            # (supervisor_note) is about that retry only and must not replace them.
+            project.setdefault('task_guidance', {})[task_id] = dict(note=note[:2800], resolver_task=row['task_id'], report=report, at=int(time.time()))
+        entry = supervisor.record(project, dict(action='resolution', **base, detail=decision['diagnosis'][:300]))
+        self._state.event(conn, root['root_id'], 'autonomous_resolution', entry)
+        return True
+
+    def _apply_replan(self, conn, root, project, task_id, reason, note):
+        trial = copy.deepcopy(project)
+        trial.pop('terminal', None)
+        trial.pop('retro', None)
+        trial.update(mode=trial.get('resume_mode') or 'tasks', active_keys=[])
+        task = self._task_by_id(trial, task_id) if task_id and task_id != 'integration' else None
+        findings = self._current_blocking(trial, task_id) if task_id else []
+        done = {r[0] for r in conn.execute("SELECT id FROM tasks WHERE status='done'")}
+        inputs = [h['task_id'] for h in trial.get('history', []) if h.get('task_id') in done][-6:]
+        if not self._replan(conn, root, trial, task, 'AI resolution: ' + reason, findings, inputs):
+            return 'the replan budget of this run is spent'
+        trial['supervisor_note'] = note
+        trial.setdefault('orchestration_log', []).append(dict(kind='autonomous_replan', reason=reason[:400], at=int(time.time())))
+        project.clear()
+        project.update(trial)
+        return True
+
+    def wants_revisit(self, conn, root):
+        """A stopped run the supervisor has not looked at (stopped by an older Factory, before autonomy was on) or whose wait is due."""
+        if not self._autonomy() or not root or root['phase'] not in ('blocked', 'human_review'):
+            return False
+        row = conn.execute('SELECT document FROM factory_project_execution WHERE root_id=?', (root['root_id'],)).fetchone()
+        if not row:
+            return False
+        project = json.loads(row[0])
+        terminal = project.get('terminal') or {}
+        if project.get('mode') != 'finished' or project.get('awaiting') or terminal.get('phase') not in ('blocked', 'human_review'):
+            return False
+        book = project.get('supervisor') or {}
+        if book.get('waiting'):
+            return time.time() >= book['waiting'].get('retry_after', 0)
+        return book.get('seen') != self._stop_stamp(terminal) or self._updated_since_hand_over(book, self._stop_stamp(terminal))
+
+    @staticmethod
+    def _updated_since_hand_over(book, stamp):
+        """This stop went to a human as a Factory defect or a failure outside the work, and a different Factory deploy is installed now."""
+        brief = book.get('brief') or {}
+        return bool(supervisor.FACTORY_DEPLOY and brief.get('stop') == stamp and brief.get('category') in supervisor.RETRY_AFTER_DEPLOY
+                    and not brief.get('ai_decision') and brief.get('factory') != supervisor.FACTORY_DEPLOY)
+
+    def revisit(self, conn, root, definition):
+        """Let the supervisor look at a stopped run once: the stop goes through the same path as a fresh one (recover, wait or hand over)."""
+        row = conn.execute('SELECT document FROM factory_project_execution WHERE root_id=?', (root['root_id'],)).fetchone()
+        project = migrate_project(json.loads(row[0]))
+        project['mode'] = 'retro'
+        self._save(conn, root, project)
+        return self.reconcile(conn, root, definition)
+
     def resume(self, conn, root, note, decisions=None, reevaluate=False):
         # Validate a human decision before anything changes; an invalid one leaves the project exactly as it was.
         decided = normalize_decisions(decisions, note)
@@ -1425,13 +2256,33 @@ class ProjectController:
                 project.setdefault('director_feedback', {})[profile] = text[7:].strip()
                 project.setdefault('director_gen', {})[profile] = project.get('director_gen', {}).get(profile, 0) + 1
             else:
-                project.setdefault('approvals', {})[profile] = dict(sha256=awaiting['sha256'], note=text)
+                approval = dict(sha256=awaiting['sha256'], note=text)
+                if awaiting.get('mockup'):
+                    # The human approved the plan by looking at this mockup: pin its bytes. With no approved reference image it is the game's visual source of truth.
+                    try:
+                        approval.update(mockup=awaiting['mockup'], mockup_sha256=hashlib.sha256(Path(awaiting['mockup']).read_bytes()).hexdigest())
+                    except OSError:
+                        pass
+                project.setdefault('approvals', {})[profile] = approval
             self._save(conn, root, project)
             conn.execute("UPDATE factory_workflow_roots SET phase='project',reason='' WHERE root_id=?", (root['root_id'],))
             decision = dict(profile=profile, decision='rejected' if rejected else 'approved', sha256=awaiting['sha256'], note=text, execution_version=2)
             self._state.event(conn, root['root_id'], 'human_plan_decision', decision)
             self._board._append_event(conn, root['root_id'], 'workflow_resumed', dict(note=note))
             return
+        self._apply_recovery(conn, root, project, note, decided, decisions, reevaluate, 'human', root['phase'])
+        supervisor.new_epoch(project)   # a human acted: new information, so the supervisor's per-stop budgets start again
+        project.setdefault('orchestration_log', []).append(dict(kind='human_resume', reevaluate=bool(reevaluate), retry_keys=list(project.get('retry_keys', [])), at=int(time.time())))
+        self._save(conn, root, project)
+        conn.execute("UPDATE factory_workflow_roots SET phase='project',reason='' WHERE root_id=?", (root['root_id'],))
+        self._state.event(conn, root['root_id'], 'human_resume', dict(note=note, execution_version=2))
+        self._board._append_event(conn, root['root_id'], 'workflow_resumed', dict(note=note))
+
+    def _apply_recovery(self, conn, root, project, note, decided, decisions, reevaluate, actor, phase):
+        """Apply a validated recovery decision to the in-memory project: the shared path of a human resume and of the supervisor.
+        ``phase`` is the stop the decision answers (the root's phase for a human; the stop's own phase for the supervisor, which acts before
+        the root is stopped). The caller saves the project."""
+        human = actor == 'human'
         exhausted = {k: v for k, v in project.get('handoff_retries', {}).items() if v >= (MAX_SCAN_RETRIES if k.endswith(':scan') else MAX_HANDOFF_RETRIES)}
         exhausted_plan = {k: v for k, v in project.get('plan_validation_retries', {}).items() if v >= MAX_PLAN_VALIDATION_RETRIES}
         if decided['extra_handoff_retries'] and not (exhausted or exhausted_plan):
@@ -1440,9 +2291,14 @@ class ProjectController:
             raise ConfigurationError('retry_stage re-runs the stopped stage; reevaluate judges its existing evidence. Choose one')
         stopped = ('blocked', 'human_review') if reevaluate or decided['extra_handoff_retries'] or decided['retry_stage'] \
             or decided['extra_repairs'] or decided['model_overrides'] or decided['park'] or decided['task'] else ('blocked',)
-        if root['phase'] not in stopped or project.get('terminal', {}).get('phase') not in stopped:
+        if phase not in stopped or project.get('terminal', {}).get('phase') not in stopped:
             raise ConfigurationError('Only an infrastructure-blocked project can resume; changed scope requires a new task')
-        project.update(mode=project['resume_mode'], active_keys=[], recoveries=project.get('recoveries', 0)+1, recovery_note=note)
+        project.update(mode=project['resume_mode'], active_keys=[], recoveries=project.get('recoveries', 0)+1)
+        if human:
+            project['recovery_note'] = note
+            project.pop('supervisor_note', None)
+        else:
+            project['supervisor_note'] = note
         for rejection in project.get('handoff_rejections', {}).values():
             rejection.pop('token', None)   # a human acted: a rejection after this resume is not a repeat of one before it
         if decided['extra_handoff_retries']:
@@ -1452,7 +2308,7 @@ class ProjectController:
                 project['handoff_retries'][key] = max(0, (MAX_SCAN_RETRIES if key.endswith(':scan') else MAX_HANDOFF_RETRIES) - grant)
             for key in exhausted_plan:
                 project['plan_validation_retries'][key] = max(0, MAX_PLAN_VALIDATION_RETRIES - grant)
-            project.setdefault('orchestration_log', []).append(dict(kind='human_handoff_grant', amount=grant, budgets=sorted([*exhausted, *('plan:' + k for k in exhausted_plan)]),
+            project.setdefault('orchestration_log', []).append(dict(kind='human_handoff_grant' if human else 'autonomous_handoff_grant', amount=grant, budgets=sorted([*exhausted, *('plan:' + k for k in exhausted_plan)]),
                                                                    reason=note.strip()[:500], at=int(time.time())))
         if decided['model_overrides']:
             # A human chose another model for these profiles in this project: later stages of the profile use it (the resolver validates it
@@ -1485,7 +2341,7 @@ class ProjectController:
                 raise ConfigurationError('A ruling binds project files, but this run has no project directory')
             new_rulings = finding_rulings.normalize_rulings(decided['rulings'], note, project_dir)
             finding_rulings.merge(project, new_rulings)
-            self._state.event(conn, root['root_id'], 'human_ruling', dict(note=note.strip()[:500], rulings=new_rulings, execution_version=2))
+            self._state.event(conn, root['root_id'], 'human_ruling' if human else 'autonomous_ruling', dict(note=note.strip()[:500], rulings=new_rulings, execution_version=2))
         known = {w['id'] for w in project.setdefault('waivers', [])}
         project['waivers'].extend(w for w in decided['waivers'] if w['id'] not in known)
         stored = [constraint_view(c) for c in project.setdefault('constraints', [])]  # decisions recorded before ids existed get one now
@@ -1502,7 +2358,7 @@ class ProjectController:
             # Granted to the task in progress only: it lives in that task's work record and disappears with it.
             project['work']['extra_repairs'] = project['work'].get('extra_repairs', 0) + decided['extra_repairs']
         if decisions:
-            self._state.event(conn, root['root_id'], 'human_decision', dict(note=note, waivers=[w['id'] for w in decided['waivers']], rulings=[r['id'] for r in new_rulings],
+            self._state.event(conn, root['root_id'], 'human_decision' if human else 'autonomous_decision', dict(note=note, waivers=[w['id'] for w in decided['waivers']], rulings=[r['id'] for r in new_rulings],
                               constraints=decided['constraints'], extra_repairs=decided['extra_repairs'],
                               extra_replans=decided['extra_replans'], extra_handoff_retries=decided['extra_handoff_retries'], on_exhaustion=decided['on_exhaustion'], plan_correction=decided['plan_correction'],
                               execution_version=2))
@@ -1511,10 +2367,11 @@ class ProjectController:
             work = project['work']
             task = self._current(project)
             prefix = self._prefix(project, task)
-            if decisions and work['step'] == 'repairing' and work['repairs'] and work['cycle'] > 0 and not self._repair_done(conn, root, prefix, work):
+            if decisions and work['step'] == 'repairing' and work['repairs'] and work['cycle'] > 0 and not work.get('tree_moved') and not self._repair_done(conn, root, prefix, work):
                 # The repairs were dispatched against findings the decision may have changed: retire the stalled repair and
                 # judge the evidence that already exists again, instead of repeating verification or review work. The stalled card is left
                 # on the board (blocked, harmless): archiving needs its own transaction, which this one already holds.
+                # A task restored onto a tree that moved has no evidence about the current tree to judge: its repair runs again instead.
                 stalled = [f'{prefix}-repair-{profile}:{work["cycle"]}' for profile in work['repairs']]
                 done = self._controller._rows(conn, root, work['writer_key'], work['cycle']) if work.get('writer_key') else []
                 if done and done[0]['accepted_run_id'] is not None:
@@ -1566,11 +2423,6 @@ class ProjectController:
         else:
             project['retry_keys'] = []
         if decided['retry_stage']:
-            self._retry_stage(conn, root, project, note)
+            self._retry_stage(conn, root, project, note, actor)
         if reevaluate:
             project['retry_keys'] = []  # whatever the stopped mode, judge the existing evidence instead of retrying a stage
-        project.setdefault('orchestration_log', []).append(dict(kind='human_resume', reevaluate=bool(reevaluate), retry_keys=list(project.get('retry_keys', [])), at=int(time.time())))
-        self._save(conn, root, project)
-        conn.execute("UPDATE factory_workflow_roots SET phase='project',reason='' WHERE root_id=?", (root['root_id'],))
-        self._state.event(conn, root['root_id'], 'human_resume', dict(note=note, execution_version=2))
-        self._board._append_event(conn, root['root_id'], 'workflow_resumed', dict(note=note))

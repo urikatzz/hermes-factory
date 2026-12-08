@@ -1,3 +1,4 @@
+import hashlib
 import json
 import subprocess
 import sys
@@ -75,6 +76,33 @@ class LintCliTests(unittest.TestCase):
         self.assertEqual(json.loads(lint(repo, '--style-hash').stdout)['style_sha256'], digest)
         (repo / 'art/style/extra.txt').write_text('x')
         self.assertNotEqual(json.loads(lint(repo, '--style-hash').stdout)['style_sha256'], digest)
+
+    def test_a_bible_may_record_its_own_hash(self):
+        # The snake run stalled on "write the style hash into STYLE.md": the recorded value is not part of the hash, so it can be written down.
+        repo = self.clean_repo()
+        before = json.loads(lint(repo, '--style-hash').stdout)['style_sha256']
+        style = repo / 'art/style/STYLE.md'
+        text = style.read_text()
+        style.write_text(text + f'\nstyle_sha256: {"0" * 64}\n')
+        recorded = json.loads(lint(repo, '--style-hash').stdout)['style_sha256']
+        style.write_text(text + f'\nstyle_sha256: {recorded}\n')
+        self.assertEqual(json.loads(lint(repo, '--style-hash').stdout)['style_sha256'], recorded)   # the value does not change the hash
+        self.assertNotEqual(recorded, before)   # the line itself is part of the bible
+        style.write_text(text + f'\n- **style_sha256**: `{"0" * 64}`\n')
+        decorated = json.loads(lint(repo, '--style-hash').stdout)['style_sha256']
+        style.write_text(text + f'\n- **style_sha256**: `{decorated}`\n')
+        self.assertEqual(json.loads(lint(repo, '--style-hash').stdout)['style_sha256'], decorated)   # markdown emphasis works the same
+        style.write_text(text + f'\nstyle_sha256: {recorded}\nS9: anything goes\n')
+        self.assertNotEqual(json.loads(lint(repo, '--style-hash').stdout)['style_sha256'], recorded)   # every other change still counts
+
+    def test_a_pin_of_an_empty_art_style_is_not_compared(self):
+        repo = self.clean_repo()
+        empty = hashlib.sha256().hexdigest()
+        result = lint(repo, '--out', self.root / 'g', '--fail-on-blocking', '--expect-style-hash', empty)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        data = json.loads((self.root / 'g/lint.json').read_text())
+        self.assertNotIn('style', [f['check'] for f in data['findings']])
+        self.assertTrue(any('pinned before the style bible existed' in w for w in data['warnings']))
 
     def test_expect_style_hash_blocks_when_art_style_changed(self):
         repo = self.clean_repo()

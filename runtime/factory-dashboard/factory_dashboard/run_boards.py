@@ -8,6 +8,7 @@ from contextlib import closing
 import json
 from pathlib import Path
 import sqlite3
+import time
 from urllib.parse import quote
 
 from .board_registry import BoardRegistry, BoardResolver, FactoryBoard
@@ -100,6 +101,29 @@ class HermesBoards:
         return kanban_db
 
 
+def quota_wait(conn, cards):
+    """The first open card a provider's usage limit is holding (its latest finished attempts ended `rate_limited`), else None."""
+    for card in cards:
+        try:
+            runs = conn.execute('SELECT outcome, ended_at FROM task_runs WHERE task_id=? ORDER BY id DESC LIMIT 50', (card['id'],)).fetchall()
+        except sqlite3.OperationalError:
+            return None                         # a board schema without run timings: nothing to report
+        streak, retrying = [], False
+        for outcome, ended in runs:
+            if outcome is None and not streak:
+                retrying = True                 # the attempt running now: it may still meet the limit
+                continue
+            if outcome != 'rate_limited' or ended is None:
+                break
+            streak.append(ended)
+        if streak:
+            since, last = min(streak), max(streak)
+            pace = (last - since) / (len(streak) - 1) if len(streak) > 1 else None
+            return dict(card=card['id'], title=card['title'], profile=card['assignee'] or '', tries=len(streak), since=since, last=last,
+                        retrying=retrying, next_try=int(last + pace) if pace and not retrying else None)
+    return None
+
+
 class RunBoards:
     def __init__(self, registry: BoardRegistry, hermes=None):
         self.registry = registry
@@ -168,6 +192,21 @@ class RunBoards:
             # Working phase with no card queued or running: the controller is not advancing (e.g. its last card was created outside its record).
             result['stalled'] = bool(root) and not settled and not result['awaiting'] and result['phase'] == 'project' and not result['stages'] and board.status == 'active'
             result['needs_intervention'] = (bool(open_blockers) or result['stalled']) and not result['awaiting'] and not settled
+            from .project_supervisor import control_view
+            result['factory'] = control_view(project, result['phase'])
+            wait = quota_wait(conn, result['stages'])
+            if wait and result['factory'] and result['factory']['state'] == 'working':
+                # Hermes requeues a card that hits a provider's usage limit without counting a failure and tries it again later. Without this
+                # the run reads "working" for hours with no progress (snake run, 2026-12-08: eight tries from 02:43 to 05:41).
+                result['quota_wait'] = wait
+                result['factory'].update(state='waiting', waiting=dict(reason='quota', retry_after=wait['next_try'], **wait), now=(
+                    'Waiting for a model provider\'s usage limit to reset: "' + wait['title'] + '" (' + wait['profile'] + ') was turned away '
+                    + str(wait['tries']) + ' time' + ('s' if wait['tries'] > 1 else '') + ' since ' + time.strftime('%H:%M', time.localtime(wait['since']))
+                    + (' and is being tried again now' if wait['retrying'] else '') + '. Hermes keeps retrying it without counting a failure; nothing is needed from you.'))
+            if result['factory'] and result['factory']['state'] in ('waiting', 'recovering'):
+                # The Factory is handling it (a provider limit it waits out, or its own diagnosis): nothing for the owner to repair.
+                result['needs_intervention'] = False
+                result['awaiting'] = False
         return result
 
     # ---- lifecycle

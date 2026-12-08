@@ -217,13 +217,24 @@ def _inside(style_dir, ref):
     return path.is_file() and path.is_relative_to(style_dir.resolve())
 
 
+# sha256 of nothing: the style hash of a missing or empty art/style. A plan that pinned it was made before the bible existed.
+EMPTY_STYLE_HASH = hashlib.sha256().hexdigest()
+# A bible may record its own hash ("style_sha256: <hex>" in STYLE.md or style.json). The recorded value is left out of the hash, so
+# writing it down does not change it; everything else, the rest of that line included, is hashed byte for byte.
+SELF_RECORD = re.compile(rb'(style_sha256[`*_"\'\s]*[:=][`*_"\'\s]*)[0-9a-fA-F]{64}')
+TEXT_SUFFIXES = {'.md', '.json', '.txt', '.yaml', '.yml', '.toml'}
+
+
 def style_hash(repo):
-    """sha256 over the sorted relative paths and bytes of every file under art/style (empty when it is missing)."""
+    """sha256 over the sorted relative paths and bytes of every file under art/style (empty when it is missing).
+    A style_sha256 value recorded in a text file of the bible is not part of the hash (SELF_RECORD)."""
     style_dir = Path(repo) / STYLE_DIR
     digest = hashlib.sha256()
     files = sorted(path for path in style_dir.rglob('*') if path.is_file()) if style_dir.is_dir() else []
     for path in sorted(files, key=lambda path: path.relative_to(style_dir).as_posix()):
         data = path.read_bytes()
+        if path.suffix.lower() in TEXT_SUFFIXES:
+            data = SELF_RECORD.sub(rb'\1', data)
         digest.update(path.relative_to(style_dir).as_posix().encode() + b'\0')
         digest.update(len(data).to_bytes(8, 'big') + data)
     return digest.hexdigest()

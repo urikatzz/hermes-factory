@@ -179,6 +179,7 @@ class ProjectControllerTests(unittest.TestCase):
             self.tick()
         retro = self.only('factory-retro')
         self.assertNotEqual(self.state.read_root(self.conn,self.root)['phase'], 'delivered')
+        self.assertIn('\nPROJECT_HISTORY [', self.board.cards[retro['task_id']]['body'])   # the retro reads the whole history
         self.board.complete(retro)
         result = self.tick()
         self.assertEqual(result['phase'], 'delivered')
@@ -275,7 +276,62 @@ class ProjectControllerTests(unittest.TestCase):
         self.assertTrue(controller._replan(self.conn,root,project,project['tasks'][1],'Task is too large',['F1|HIGH|AC1|more|too large'],[]))
         controller._save(self.conn,root,project); self.conn.commit(); self.tick()
         self.architect([dict(CODE,title='Rewritten history'),second])
+        # A changed passed task is a plan error the architect corrects, with the exact task to keep: never a stopped run.
+        stage = self.only('architect')
+        rejection = json.JSONDecoder().raw_decode(self.board.cards[stage['task_id']]['body'].rsplit('\nPROJECT_CONTEXT ', 1)[1])[0]['previous_handoff_rejected']
+        self.assertIn('code: this task already passed, so a replan must keep it unchanged, but the plan changed its title.', rejection['reason'])
+        self.assertIn('"title": "Build code"', rejection['reason'])
+        self.assertNotIn('terminal', self.project())
+        self.architect([dict(CODE,title='Rewritten history'),second])     # the same change again: telling it a third time would not help
         self.no_retro()
+        self.assertIn('Repeated rejection', self.project()['terminal']['reason'])
+
+    def test_a_replan_that_drops_a_passed_task_is_corrected_and_an_unchanged_copy_is_accepted(self):
+        from factory_dashboard.project_controller import ProjectController
+        second=dict(CODE,id='more',dependencies=[])
+        self.plan(tasks=[CODE,second])
+        self.board.complete(self.only('developer'));self.tick()
+        self.board.complete(self.only('verifier'));self.tick()
+        for row in self.board.ready():self.board.complete(row)
+        self.tick()
+        self.board.complete(self.only('developer'))
+        controller=ProjectController(self.controller)
+        root=self.state.read_root(self.conn,self.root); project=self.project()
+        self.assertTrue(controller._replan(self.conn,root,project,project['tasks'][1],'Task is too large',['F1|HIGH|AC1|more|too large'],[]))
+        controller._save(self.conn,root,project); self.conn.commit(); self.tick()
+        self.assertIn('keep each of them in project-plan.json as your earlier plan defined it', self.board.cards[self.only('architect')['task_id']]['body'])
+        self.architect([second])
+        rejection = json.JSONDecoder().raw_decode(self.board.cards[self.only('architect')['task_id']]['body'].rsplit('\nPROJECT_CONTEXT ', 1)[1])[0]['previous_handoff_rejected']
+        self.assertIn('code: this task already passed and the plan dropped it', rejection['reason'])
+        self.architect([CODE, dict(second, title='Smaller')])
+        self.assertEqual([t['title'] for t in self.project()['tasks']], ['Build code', 'Smaller'])
+        self.assertNotIn('terminal', self.project())
+
+    def test_a_replan_may_carry_a_passed_task_as_planned_before_the_factory_amended_it(self):
+        # snake, 2026-12-08: the supervisor amended art-style-bible, the task then passed, and a later replan carried the task as the
+        # architect's own earlier plan defined it. "Replan changed a task that already passed" stopped the whole run for an AI resolution.
+        from factory_dashboard.project_controller import ProjectController
+        second=dict(CODE,id='more',dependencies=['code'])
+        self.plan(tasks=[CODE,second])
+        controller=ProjectController(self.controller)
+        root=self.state.read_root(self.conn,self.root); project=self.project()
+        amended = 'Build the code and record the style hash outside art/style, as the corrected tooling requires.'
+        controller._amend_task(self.conn, root, project, 'code', dict(description=amended), 'Factory supervisor (AI resolution): the hasher was wrong')
+        controller._save(self.conn,root,project); self.conn.commit()
+        self.board.complete(self.only('developer'));self.tick()
+        self.board.complete(self.only('verifier'));self.tick()
+        for row in self.board.ready():self.board.complete(row)
+        self.tick()
+        self.board.complete(self.only('developer'))
+        root=self.state.read_root(self.conn,self.root); project=self.project()
+        self.assertTrue(controller._replan(self.conn,root,project,project['tasks'][1],'Task is too large',['F1|HIGH|AC1|more|too large'],[]))
+        controller._save(self.conn,root,project); self.conn.commit(); self.tick()
+        self.architect([CODE, dict(second, title='Smaller')])                 # CODE exactly as first planned, without the amendment
+        project = self.project()
+        self.assertNotIn('terminal', project)
+        kept = next(t for t in project['tasks'] if t['id'] == 'code')
+        self.assertEqual((kept['description'], kept['amended']['by']), (amended, 'supervisor'))   # the Factory's version and record stay
+        self.assertEqual([e['tasks'] for e in project['orchestration_log'] if e['kind'] == 'passed_task_kept'], [['code']])
 
     def test_plan_review_findings_return_plan_to_architect_before_any_task(self):
         self.tick()
@@ -637,6 +693,20 @@ class ProjectControllerTests(unittest.TestCase):
         self.assertEqual(project['handoff_retries'],{'task-code-verify:0':2})   # the budget counts as spent
         self.assertIn('Repeated rejection',project['terminal']['reason'])
 
+    def test_a_wrong_handoff_identity_is_named_and_never_offered_back_as_valid(self):
+        # snake hud-layout, 2026-12-08: a second-round reviewer reported cycle 1 on a card headed CYCLE 2 and was told only "identity or
+        # contract mismatch", while previous_valid_metadata handed the wrong cycle back to it.
+        self.plan();self.board.complete(self.only('developer'));self.tick()
+        self.board.complete(self.only('verifier'),cycle=7);self.tick()
+        retry=self.only('verifier')
+        rejection=json.JSONDecoder().raw_decode(self.board.cards[retry['task_id']]['body'].split('PROJECT_CONTEXT ',1)[1])[0]['previous_handoff_rejected']
+        self.assertEqual(rejection['reason'],"Workflow handoff identity or contract mismatch: metadata.cycle must be 1, not 7 (metadata.cycle is the CYCLE in this card's header)")
+        self.assertEqual(rejection['required_identity']['cycle'],1)
+        self.assertNotIn('cycle',rejection['previous_valid_metadata'])
+        self.assertEqual(rejection['previous_valid_metadata']['verdict'],'PASS')
+        self.board.complete(retry);self.tick()
+        self.assertEqual([r['profile'] for r in self.board.ready()],['code-reviewer','security-reviewer'])
+
     def test_a_malformed_handoff_retries_only_that_stage_with_exact_errors_and_valid_parts(self):
         self.plan();self.board.complete(self.only('developer'));self.tick()
         stages=lambda:self.conn.execute('SELECT COUNT(*) FROM factory_workflow_stages').fetchone()[0]
@@ -983,6 +1053,20 @@ class ProjectControllerTests(unittest.TestCase):
         self.assertEqual(charge['kind'], 'orchestration')
         self.assertIn('harness: the score has no probe hook', charge['reason'])
         self.only('verifier')
+
+    def test_a_hook_a_passing_verifier_suggests_never_blocks_the_task(self):
+        # snake render-board, 2026-12-08: three PASS verdicts with no findings, each listing a hook "a developer could add" (the existing one
+        # "was sufficient for this run"); the gate made the suggestion blocking, two repairs could not remove it, and the task was parked.
+        self.plan(); self.board.complete(self.only('developer')); self.tick()
+        self.board.complete(self.only('verifier'), verdict='PASS', harness_gaps=['No headless hook to render the board; getState() was sufficient']); self.tick()
+        for review in self.board.ready():
+            self.board.complete(review)
+        self.tick()
+        self.assertEqual(self.used(), (0, 0))
+        self.assertFalse([r for r in self.board.ready() if r['profile'] == 'fixer'])
+        gate = [h for h in self.project()['history'] if h.get('task') == 'code'][-1]
+        self.assertEqual((gate['decision'], gate['blocking']), ('pass', []))
+        self.assertIn('harness: No headless hook to render the board; getState() was sufficient (advisory: the verifier passed the work)', gate['waived'])
 
     def test_orchestration_recoveries_are_bounded_then_a_human_decides(self):
         self.limit_repairs(0)
@@ -1381,15 +1465,19 @@ class ProjectControllerTests(unittest.TestCase):
     def test_owned_paths_come_only_from_explicit_finding_files_and_fail_closed(self):
         from factory_dashboard.project_controller import owned_paths
         self.assertEqual(owned_paths(['verifier:F1|HIGH|AC2|Assets/Art/a.png|x', 'F2|LOW|AC2|Assets/Art/a.png|dup', 'F3|LOW|AC2|b/c d.txt|x']), ['Assets/Art/a.png', 'b/c d.txt'])
-        for bad in ('F1|HIGH|AC2||no path', 'F1|HIGH|AC2|Assets/*.png|pattern', 'F1|HIGH|AC2|/abs/a.png|abs', 'F1|HIGH|AC2|../a.png|up', 'F1|HIGH|AC2|Assets|dir', 'F1|HIGH|AC2|a.png,b.png|two', 'short|only'):
+        for bad in ('F1|HIGH|AC2||no path', 'F1|HIGH|AC2|Assets/*.png|pattern', 'F1|HIGH|AC2|/abs/a.png|abs', 'F1|HIGH|AC2|../a.png|up', 'F1|HIGH|AC2|Assets|dir', 'short|only'):
             self.assertEqual(owned_paths([bad]), [], bad)
         self.assertEqual(owned_paths(None), [])
+        self.assertEqual(owned_paths(['F1|HIGH|AC2|a.png,b.png|two']), ['a.png', 'b.png'])   # a comma between file names lists files (a region keeps its ranges)
 
     def test_owned_paths_accept_regions_and_several_files_in_one_finding_and_ignore_prose(self):
         from factory_dashboard.project_controller import owned_paths
         self.assertEqual(owned_paths(['verifier:F1|HIGH|AC2|Assets/Art/Room01/dummy-defeated.png:x0-391|cropped']), ['Assets/Art/Room01/dummy-defeated.png'])
         self.assertEqual(owned_paths(['verifier:F2|HIGH|AC2|Assets/Art/Room01/dummy-launched.png:x227-360,y477-521; dummy-windup.png:x317-351,y423-521|stray fragments']),
                          ['Assets/Art/Room01/dummy-launched.png', 'Assets/Art/Room01/dummy-windup.png'])      # a later file without a directory shares the first one's
+        self.assertEqual(owned_paths(['code-reviewer:F2|MEDIUM|game.js:1,input.js:1,render.js:1|@ts-nocheck disables typecheck']), ['game.js', 'input.js', 'render.js'])
+        self.assertEqual(owned_paths(['F1|HIGH|src/a.js:10-20,src/b.js:5|x']), ['src/a.js', 'src/b.js'])        # a comma between files, not inside a region
+        self.assertEqual(owned_paths(['F1|MEDIUM|styles.css .overlay / game.js paused overlay@390x844,844x390|PAUSED label']), [])   # prose stays prose
         self.assertEqual(owned_paths(['verifier:F4|MEDIUM|AC2|all seven dummy sprites|rim light']), [])
         self.assertEqual(owned_paths(['F1|HIGH|AC2|../escape.png:x1-2|up', 'F2|HIGH|AC2|Assets/*.png:x1-2|pattern']), [])
 
@@ -1415,6 +1503,64 @@ class ProjectControllerTests(unittest.TestCase):
         self.assertIn('fw.py check PROJECT_DIR --expect %s --owned "code.py"' % base, card)
         self.assertIn('authoritative baseline manifest for this check is ' + base, card)
         self.assertIn('still mandatory', card)
+        self.assertIn('OWNED_PATHS governs only this start check, never what you may edit', card)
+
+    def test_a_retry_owns_what_its_rejected_earlier_attempt_changed(self):
+        # snake hud-layout, 2026-12-08: the finding named a file to create; the first attempt also changed game.js and package.json and was
+        # rejected; every retry's start check then met those changes outside its OWNED_PATHS and could never pass.
+        row = self.routed_repair('F1|HIGH|AC1|tests/layout/run-matrix.js|the layout harness is missing')
+        card = self.board.cards[row['task_id']]['body']
+        self.assertIn('OWNED_PATHS tests/layout/run-matrix.js.', card)
+        self.board.complete(row, verdict='DONE', changed_files=['game.js', 'package.json', 'tests/layout/run-matrix.js', '../escape.js', 'src/*.js'],
+                            start_check=dict(command='fw.py check (plain)', owned_refused='not a file of the manifest')); self.tick()
+        self.assertIn('start_check rejected', self.project()['terminal']['reason'])
+        self.conn.execute("UPDATE factory_workflow_roots SET phase='blocked'"); self.conn.commit()
+        self.controller.resume(self.conn, self.root, 'Retry the repair', dict(retry_stage=True)); self.tick()
+        retry = next(r for r in self.board.ready() if r['profile'] == 'fixer')
+        card = self.board.cards[retry['task_id']]['body']
+        self.assertIn('OWNED_PATHS tests/layout/run-matrix.js,game.js,package.json.', card)     # unsafe or pattern paths a worker reported are ignored
+        base = self.project()['work']['manifest'][:12]
+        self.board.complete(retry, verdict='DONE', changed_files=['tests/layout/run-matrix.js'],
+                            start_check=dict(baseline_sha12=base, owned=['tests/layout/run-matrix.js', 'game.js', 'package.json'], differed=['game.js'],
+                                             accepted_owned=['game.js'], rejected_outside_scope=[], new_owned=['package.json', 'tests/layout/run-matrix.js'])); self.tick()
+        project = self.project()
+        self.assertNotIn('terminal', project)                                                    # accepted: the repair goes on to verification
+        entry = [e for e in project['orchestration_log'] if e['kind'] == 'start_check_owned'][-1]
+        self.assertEqual((entry['accepted'], entry['owned']), (['game.js'], ['game.js', 'package.json', 'tests/layout/run-matrix.js']))
+
+    def test_a_retry_created_by_a_rejected_handoff_owns_what_the_rejected_attempt_changed(self):
+        # snake game-shell, 2026-12-08: the first repair attempt fixed game.js and created tests/storage-denied.test.js, then listed project files
+        # as artifacts. _node rejected the handoff and created the retry card in the same call, with OWNED_PATHS built before the rejection
+        # (game.js only), so the retry's start check rejected the new test file and the run stopped for an AI resolution.
+        row = self.routed_repair('F1|HIGH|AC1|game.js:64-72|best does not rise live')
+        self.board.complete(row, verdict='DONE', artifacts=['/p/game.js'],
+                            changed_files=['game.js', 'tests/storage-denied.test.js', '.factory/SHA256SUMS', 'node_modules/x/y.js', 'keys/id_rsa.pub', 'cfg/prod.env'])
+        self.conn.execute("DELETE FROM attachments WHERE task_id=? AND stored_path='/p/game.js'", (row['task_id'],)); self.conn.commit()
+        self.tick()
+        self.assertTrue(any(e['kind'] == 'handoff_retry' and 'not a retained completion attachment' in e['reason'] for e in self.project()['orchestration_log']))
+        retry = next(r for r in self.board.ready() if r['profile'] == 'fixer')
+        card = self.board.cards[retry['task_id']]['body']
+        self.assertIn('OWNED_PATHS game.js,tests/storage-denied.test.js.', card)     # never a path fw.py refuses to own
+        base = self.project()['work']['manifest'][:12]
+        self.board.complete(retry, verdict='DONE', changed_files=['game.js'],
+                            start_check=dict(baseline_sha12=base, owned=['game.js', 'tests/storage-denied.test.js'], differed=['game.js'], accepted_owned=['game.js'],
+                                             rejected_outside_scope=[], added_outside_scope=[], new_owned=['tests/storage-denied.test.js'])); self.tick()
+        project = self.project()
+        self.assertNotIn('terminal', project)
+        entry = [e for e in project['orchestration_log'] if e['kind'] == 'start_check_owned'][-1]
+        self.assertEqual(entry['owned'], ['game.js', 'tests/storage-denied.test.js'])
+
+    def test_the_controller_never_owns_a_path_fw_refuses(self):
+        import importlib.util
+        from factory_dashboard.project_controller import ownable
+        spec = importlib.util.spec_from_file_location('fw_for_test', Path(__file__).resolve().parents[2] / 'runtime/factory-skills/worker/factory-worker/scripts/fw.py')
+        fw = importlib.util.module_from_spec(spec); spec.loader.exec_module(fw)
+        names = [p.replace('*', 'x') for p in fw.EXCLUDED_NAMES]
+        corpus = [*(f'{d}/a.js' for d in fw.EXCLUDED_DIRS), *(f'src/{d}/a.js' for d in fw.EXCLUDED_DIRS), *names, *(f'a/{n}' for n in names),
+                  *(f'a/{n}.js' for n in names), '.factory/SHA256SUMS', '.factory/notes.md', 'cfg/prod.env', 'cfg/.env.local', 'Game.JS', 'SRC/Node_Modules/a.js']
+        wrongly = [p for p in corpus if ownable(p) and fw.excluded(p)]
+        self.assertEqual(wrongly, [])
+        self.assertTrue(all(ownable(p) and not fw.excluded(p) for p in ('game.js', 'tests/storage-denied.test.js', 'Assets/Art/wall 2.png', 'package.json')))
 
     def test_with_a_verified_baseline_snapshot_the_card_header_keeps_the_controller_baseline(self):
         import os

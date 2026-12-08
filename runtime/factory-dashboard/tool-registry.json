@@ -1,0 +1,26 @@
+{
+  "schema": "factory-tool-registry/v1",
+  "note": "Every deterministic tool a Factory card or skill tells a worker to run. tests/workflow_v2/test_tool_registry.py keeps it complete (each tool named in a card is listed, with tracked source and tests); runtime/deploy_factory.py --verify checks each one is installed in the live Hermes home, so no run discovers a missing tool by blocking.",
+  "tools": [
+    {"name": "fw.py", "installed": "factory-skills/worker/factory-worker/scripts/fw.py", "source": "runtime/factory-skills/worker/factory-worker/scripts/fw.py",
+     "tests": ["tests/factory_worker/test_fw_manifest.py"], "purpose": "Project manifests, frozen snapshots, deltas and the owned-file start check that every stage uses."},
+    {"name": "art_lint.py", "installed": "factory-skills/worker/art-review/scripts/art_lint.py", "source": "scripts/art_lint.py",
+     "tests": ["tests/art/test_lint.py", "tests/art/test_lint_cli.py"], "purpose": "The deterministic art gate: files, opacity and coverage, sizes, palette and the style-bible hash."},
+    {"name": "audio_lint.py", "installed": "factory-skills/worker/audio-review/scripts/audio_lint.py", "source": "scripts/audio_lint.py",
+     "tests": ["tests/audio/test_lint.py"], "purpose": "The deterministic audio gate: formats, loudness, lengths and the audio-bible hash."},
+    {"name": "scene_score.py", "installed": "factory-skills/worker/art-review/scripts/scene_score.py", "source": "scripts/scene_score.py",
+     "tests": ["tests/art/test_scene_score.py"], "purpose": "Scores a whole engine or browser capture against the approved image (pass 80) after validating its render record; never invents a score."},
+    {"name": "sprite_fit.py", "installed": "factory-skills/worker/art-production/scripts/sprite_fit.py", "source": "scripts/sprite_fit.py",
+     "tests": ["tests/production/test_sprite_fit.py"], "purpose": "Fits a generated image to an asset's pixel size and coverage mode, and reports edge contact and fragments."},
+    {"name": "sprite_sheet.py", "installed": "factory-skills/worker/art-production/scripts/sprite_sheet.py", "source": "scripts/sprite_sheet.py",
+     "tests": ["tests/production/test_sprite_sheet.py"], "purpose": "Cuts a generated sheet into named, fitted cells with the set's metadata."},
+    {"name": "asset_size.py", "installed": "factory-skills/worker/art-production/scripts/asset_size.py", "source": "scripts/asset_size.py",
+     "tests": ["tests/production/test_asset_size.py"], "purpose": "Derives an asset's pixel size from its world size and the plan's scale or aspect."},
+    {"name": "unity_scene_capture.py", "installed": "factory-skills/worker/unity-scene/scripts/unity_scene_capture.py", "source": "scripts/unity_scene_capture.py",
+     "tests": ["tests/factory_unity/test_unity_capture.py"], "purpose": "Builds a scene from its layout in an isolated clone and captures it with the Unity engine, with the engine's attestation."},
+    {"name": "web_scene_capture.py", "installed": "factory-skills/worker/web-scene/scripts/web_scene_capture.py", "source": "scripts/web_scene_capture.py",
+     "tests": ["tests/web/test_capture.py"], "purpose": "Captures a browser game in headless Chrome at the approved image's size, with the browser's attestation and page errors."},
+    {"name": "unity_gate.sh", "installed": "scripts/unity_gate.sh", "source": "runtime/factory-scripts/unity_gate.sh",
+     "tests": ["tests/factory_unity/test_unity_gate.py"], "purpose": "Compiles a Unity project and runs its EditMode tests in batch mode, without an Editor."}
+  ]
+}

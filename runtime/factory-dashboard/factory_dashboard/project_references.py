@@ -691,6 +691,37 @@ def validate_art_plan(text):
         raise ConfigurationError('The art plan has no section (a markdown heading) for: ' + '; '.join(missing))
 
 
+MOCKUP_ID = 'approved-mockup'
+
+
+def approved_mockup(project):
+    """The mockup of the art plan the human approved, as the visual reference record of the full-scene gate, when no reference image was approved.
+
+    The human approves the art plan by looking at its mockup, so with no approved reference images that mockup is the game's visual source of truth.
+    None when it does not apply (approved references exist, or no approved art plan has a mockup). Raises ConfigurationError when the approved mockup is
+    gone or its bytes changed after approval: nothing is scored against an image nobody approved."""
+    if authoritative(project.get('reference_records', [])):
+        return None
+    art = next((p for p in project.get('plans', []) if p.get('profile') == 'art-director'), None)
+    approval = (project.get('approvals') or {}).get('art-director') or {}
+    if not art or not art.get('mockup') or approval.get('sha256') != art['sha256']:
+        return None
+    digest = approval.get('mockup_sha256') or art.get('mockup_sha256')
+    path = Path(art['mockup'])
+    if not digest:
+        raise ConfigurationError('The approved art plan has a mockup but no recorded hash of it, so it cannot be the visual reference')
+    try:
+        data = path.read_bytes()
+    except OSError:
+        raise ConfigurationError('The approved mockup ' + str(path) + ' is missing, so the game cannot be compared with the approved look') from None
+    if hashlib.sha256(data).hexdigest() != digest:
+        raise ConfigurationError('The approved mockup ' + str(path) + ' changed after the human approved it')
+    if data[:8] != b'\x89PNG\r\n\x1a\n' or len(data) < 24:
+        raise ConfigurationError('The approved mockup ' + str(path) + ' is not a PNG image')
+    return dict(id=MOCKUP_ID, path=str(path), sha256=digest, roles=['visual_reference'], authority='human_approved', requirements=[], deferrals=[],
+                width=int.from_bytes(data[16:20], 'big'), height=int.from_bytes(data[20:24], 'big'), plan_sha256=art['sha256'])
+
+
 def plan_mockup(artifacts):
     """The representative mockup artifact (plan-mockup.png) if it is a real PNG of useful size, else None."""
     for artifact in artifacts:

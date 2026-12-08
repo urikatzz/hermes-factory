@@ -229,11 +229,15 @@ def constraint_view(constraint):
     return {**constraint, **legacy, 'id': 'c_' + digest}
 
 
-def constraints_of(project):
-    """Every constraint in force: task ``preserve`` lists, the plan's structured constraints and recorded human constraints."""
+def constraints_of(project, task_id=None):
+    """The constraints in force: task ``preserve`` lists, the plan's structured constraints and recorded human constraints.
+
+    A task's ``preserve`` list binds that task only ("this task must leave these paths byte-identical"). With ``task_id`` only that task's own
+    list is included, so another task that owns those paths (the one that creates them) is never blocked by it. The final integration
+    assembles every task's output, so it is bound by every task's list. Without ``task_id`` every task's list is returned (id lookups)."""
     found = []
     for task in project.get('tasks', []):
-        if task.get('preserve'):
+        if task.get('preserve') and (task_id in (None, 'integration') or task['id'] == task_id):
             found.append(constraint_view(dict(preserve=task['preserve'], reason=f"task {task['id']} must leave these paths unchanged", source='plan')))
     found += [constraint_view(c) for c in project.get('plan_constraints', [])]
     found += [constraint_view(c) for c in project.get('constraints', [])]

@@ -15,7 +15,7 @@ import sys
 import tempfile
 
 REPO = Path(__file__).resolve().parents[1]
-SUITES = ('art', 'audio', 'ecc', 'factory_art_type', 'production', 'secrets', 'workflow_v2')
+SUITES = ('art', 'audio', 'ecc', 'factory_art_type', 'factory_unity', 'factory_worker', 'production', 'secrets', 'web', 'workflow_v2')
 LINE = re.compile(r'^(FAIL|ERROR): (\S+) \(([^)]+)\)')
 
 

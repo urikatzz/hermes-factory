@@ -92,5 +92,22 @@ class ReleaseTests(unittest.TestCase):
             self.assertTrue((out/'factory_dashboard/project_controller.py').is_file())
             self.assertTrue((out/'factory_dashboard/project_policy.py').is_file())
 
+    def test_every_module_a_bundled_module_imports_is_bundled(self):
+        """The bundler copies a fixed module list: a new module the controller imports must be added to it, or the gateway's plugin fails to
+        import and every run board stops. Checks every relative import, module level or inside a function, of every bundled module."""
+        import ast
+        path=REPO/'runtime/factory-dashboard/scripts/bundle_factory_plugin.py'
+        spec=importlib.util.spec_from_file_location('closure_bundle',path);module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
+        with tempfile.TemporaryDirectory() as directory:
+            out=Path(directory)/'plugin';module.bundle_plugin(out)
+            package=out/'factory_dashboard'
+            missing=[]
+            for source in sorted(package.glob('*.py')):
+                for node in ast.walk(ast.parse(source.read_text())):
+                    if isinstance(node,ast.ImportFrom) and node.level==1:
+                        names=[node.module.split('.')[0]] if node.module else [a.name for a in node.names if (REPO/'runtime/factory-dashboard/factory_dashboard'/(a.name+'.py')).is_file()]
+                        missing+=[source.name+' imports '+n for n in names if not (package/(n+'.py')).is_file()]
+            self.assertEqual(missing,[],'add these modules to bundle_factory_plugin.py')
+
 
 if __name__ == '__main__': unittest.main()

@@ -43,7 +43,12 @@ def main():
             parser.error('Board %s is not a Factory board; refusing to apply Factory recovery to it'%args.board)
         if found.is_run and found.status!='active':
             parser.error('Run board %s is %s; resume it with factory_boards.py first'%(found.board_id,found.status))
-    controller=controller_type(kanban_db,state_type(),args.new_project_root)
+    # The same autonomous recovery as the gateway: a stop after this resume is first recovered by the supervisor, within its bounds.
+    autonomy=settings.get('autonomous_recovery',True) if settings.get('board_path') else None
+    try:
+        controller=controller_type(kanban_db,state_type(),args.new_project_root,autonomy=autonomy)
+    except TypeError:   # an installed plugin older than the supervisor
+        controller=controller_type(kanban_db,state_type(),args.new_project_root)
     with closing(kanban_db_connect.connect(args.board_db,board=args.board)) as conn:
         decisions=json.loads(args.decision_file.read_text()) if args.decision_file else None
         if args.retry_stage:

@@ -56,6 +56,19 @@ def unity_project(project_dir):
         return False
 
 
+def web_project(project_dir):
+    """True when PROJECT_DIR is a browser game: not a Unity project, with an index.html at its root or one folder below it (public/, web/, src/, ...)."""
+    from pathlib import Path
+    if not project_dir or unity_project(project_dir):
+        return False
+    root = Path(project_dir)
+    try:
+        return (root / 'index.html').is_file() or any((child / 'index.html').is_file() for child in root.iterdir()
+                                                      if child.is_dir() and not child.name.startswith('.') and child.name != 'node_modules')
+    except OSError:
+        return False
+
+
 def blocking_findings(findings, verdict=None):
     """BLOCKER and HIGH always block; a reader that asked for changes (CHANGES_REQUIRED/FAIL) also means its MEDIUM findings."""
     changes = verdict in ('CHANGES_REQUIRED', 'FAIL')

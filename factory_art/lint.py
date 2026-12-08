@@ -8,7 +8,7 @@ from .findings import BLOCKING, finding, lines, ordered, override
 from .model_checks import MODEL_EXTENSIONS, check_model
 from .png import PngError, read_png
 from .sprite_checks import check_sprite
-from .style_bible import ART_EXTENSIONS, STYLE_DIR, BibleError, classify, is_art_file, load_bible, style_hash
+from .style_bible import ART_EXTENSIONS, STYLE_DIR, BibleError, classify, is_art_file, load_bible, style_hash, EMPTY_STYLE_HASH
 from .text_checks import check_text
 from .views import contact_sheet, sprite_views
 
@@ -40,7 +40,10 @@ def run_lint(repo, out, paths=(), blender=None, first=(), max_images=40, timeout
     files = collect(repo, paths)
     result = {'schema': 'factory-art-lint/v1', 'repo': str(repo), 'art_files': 0, 'images': 0, 'findings': [],
               'assets': [], 'not_reviewed': [], 'unverified': [], 'blocked_tools': [], 'warnings': []}
-    if expect_style_hash and style_hash(repo) != expect_style_hash.lower():
+    if expect_style_hash and expect_style_hash.lower() == EMPTY_STYLE_HASH:
+        # The plan pinned the hash of an empty art/style: it was made before the bible existed, so there is nothing to hold the stage to.
+        result['warnings'].append(f'--expect-style-hash is the hash of an empty {STYLE_DIR} (pinned before the style bible existed); not compared')
+    elif expect_style_hash and style_hash(repo) != expect_style_hash.lower():
         result['findings'].append(finding('BLOCKER', 'style', STYLE_DIR, f'{STYLE_DIR} changed during an asset task'))
     try:
         bible = load_bible(repo)

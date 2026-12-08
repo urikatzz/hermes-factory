@@ -61,8 +61,13 @@ def normalize_handoff(task, run, expected_stage):
     metadata = dict(metadata)
     metadata['source_profile'] = expected_stage['profile']
     required = dict(contract='factory-worker/v2',workflow_contract='factory-workflow/v1',root=expected_stage['root_id'],stage_key=expected_stage['stage_key'],cycle=expected_stage['cycle']+1)
-    if any(metadata.get(k) != v for k,v in required.items()):
-        return invalid('Workflow handoff identity or contract mismatch')
+    wrong = [k for k,v in required.items() if metadata.get(k) != v]
+    if wrong:
+        # Name each wrong field and its required value. Told only "mismatch", a worker may resend the same identity (snake hud-layout,
+        # 2026-12-08: a second-round reviewer reported cycle 1 on a card headed CYCLE 2).
+        return invalid('Workflow handoff identity or contract mismatch: ' + '; '.join(
+            'metadata.%s must be %s, not %s' % (k, json.dumps(required[k]), json.dumps(metadata.get(k), default=str)[:80]) for k in wrong)
+            + (" (metadata.cycle is the CYCLE in this card's header)" if 'cycle' in wrong else ''))
     verdict = metadata.get('verdict')
     if verdict not in VERDICTS[kind]:
         return invalid('Unsupported stage verdict')

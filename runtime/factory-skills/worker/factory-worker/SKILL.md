@@ -32,7 +32,8 @@ yourself with vision_analyze before you plan, decide or judge anything visual (a
 as that section says; a role whose card has no such section never needs to view images and never blocks for lacking vision. A rule or task that forbids, defers or excludes
 something an approved reference shows is a defect in the lower layer. Grey-box simplifies gameplay and production assets; it never waives an approved
 composition, palette, HUD or defining visual characteristic. Only a human-approved deferral listed in approved_references postpones a requirement.
-Factory mockups and screenshots are derived evidence, never the source of truth.
+Factory mockups and screenshots are derived evidence, never the source of truth, with one exception: when the project has no approved reference images, the
+mockup of the art plan the human approved is the visual target of the final full-scene review (the card says so).
 All existing Git/publishing restrictions, approval floors and factory-worker handoff identity checks still apply.
 
 

@@ -114,6 +114,11 @@ def classify(bible, rel):
     return (hits[0] if hits else None), [cls['name'] for cls in hits[1:]]
 
 
+EMPTY_STYLE_HASH = hashlib.sha256().hexdigest()   # a missing or empty audio/style: a pin of it was made before the bible existed
+SELF_RECORD = re.compile(rb'(style_sha256[`*_"\'\s]*[:=][`*_"\'\s]*)[0-9a-fA-F]{64}')   # the bible may record its own hash
+TEXT_SUFFIXES = {'.md', '.json', '.txt', '.yaml', '.yml', '.toml'}
+
+
 def style_hash(repo):
     style = Path(repo) / STYLE_DIR
     digest = hashlib.sha256()
@@ -123,5 +128,8 @@ def style_hash(repo):
             if file.is_symlink():
                 digest.update(rel + b'\0->' + os.readlink(file).encode() + b'\0')
             elif file.is_file():
-                digest.update(rel + b'\0' + file.read_bytes() + b'\0')
+                data = file.read_bytes()
+                if file.suffix.lower() in TEXT_SUFFIXES:
+                    data = SELF_RECORD.sub(rb'\1', data)
+                digest.update(rel + b'\0' + data + b'\0')
     return digest.hexdigest()

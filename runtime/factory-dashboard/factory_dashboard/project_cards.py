@@ -25,7 +25,8 @@ The engine also runs a final integration cycle that assembles the whole product 
 
 REPLAN = '''This is a revision of the earlier plan; PROJECT_CONTEXT.replan gives the reason, the failing task and its findings.
 Load the task-writing skill first. Correct the plan defect: fix a wrong or unclear task, split oversized tasks, add missing tasks or dependencies.
-Tasks in PROJECT_CONTEXT.completed_tasks already passed: keep each of them in project-plan.json exactly as captured.
+Tasks in PROJECT_CONTEXT.completed_tasks already passed and cannot change: keep each of them in project-plan.json as your earlier plan defined it.
+The Factory keeps its own recorded version of a passed task, including any amendment it made. Put new work in a new task.
 Do not lower what a task must deliver merely so failing work passes; do not change director intent.
 A revision inherits nothing from the earlier round's files: write PLAN.md, project-plan.json and reference-inspection.json again in full, including the top-level "role_findings" of reference-inspection.json (one "carry" entry per approved requirement), and set metadata.cycle to the cycle in your card header.'''
 
@@ -63,7 +64,9 @@ reference: it is a proposal for the human to judge, never a comparison target.''
 ART_MOCKUP = '''Representative mockup (required on every run, approved references or not). The human approves your plan by looking at it, so produce ONE
 representative mockup of the intended result: generate it in your scratch workspace with the image-generation tool as plan-mockup.png (a PNG of at least 640x360 that shows
 the real game screen as you plan it), open it with vision_analyze to check it, describe it in PLAN.md under a "Representative mockup" heading, and retain it as a completion
-artifact next to PLAN.md. A plan without it is sent back. The mockup is a proposal for the human to judge, never a comparison target for later stages.'''
+artifact next to PLAN.md. A plan without it is sent back. The mockup is a proposal for the human to judge. Once the human approves your plan, and only when the project has
+no approved reference images, the final review scores the finished game's screen against this mockup, so draw the real screen the game will show (its framing, layout, HUD,
+palette and proportions), never an idealised poster.'''
 
 INSPECTION = '''Mandatory reference inspection: before you plan, decide or judge anything visual, open every approved reference image yourself with
 vision_analyze (a path or a hash is not an inspection). Retain reference-inspection.json: {"schema":"factory-reference-inspection/v1","references":[{"id":"<ref id>",
@@ -155,6 +158,7 @@ and to the final integration, which reviews all of them with in-engine Game-view
 
 OWNED_CHECK = '''Start-of-stage check for this repair: OWNED_PATHS {owned}. The authoritative baseline manifest for this check is {expect}; it overrides the BASELINE in this card's header if they differ (a superseded attempt may have changed the header). Run `fw.py check PROJECT_DIR --expect {expect} --owned "{owned}"{tgz}` (still mandatory; --owned is exactly this list, never more).{rebuilt} A file you are assigned to repair may differ from the
 baseline manifest because an earlier attempt already changed it; that is accepted and recorded. Any other difference, a missing file, or a baseline sha12 mismatch still fails: finish BLOCKED with the output. Copy the `start_check` object from fw's output into your metadata.start_check unchanged.
+OWNED_PATHS governs only this start check, never what you may edit: change every file the findings need, also files not listed here.
 If you finish BLOCKED before you edited anything, never run `fw.py manifest` (it would overwrite the baseline manifest on disk); report the BASELINE value as manifest_sha12.'''
 
 ART_FIT = '''Fit mode (required for every asset you fit): choose it from what the asset is for. Full-bleed art (a wall, floor, backdrop, band, tile, or anything that must cover an area) is fitted with
@@ -172,6 +176,7 @@ PLAN_FINDING = '''If the task itself is wrong rather than the implementation, sa
 reached the project stops for a human, who decides.'''
 
 PREPARE_OUTPUT = 'Create PLAN.md with your plan and a Manifest include list. Attach PLAN.md; do not modify PROJECT_DIR.'
+PREPARE_CONTRACT = ' Include .factory/PLAN.md and .factory/include.txt in the manifest contract; PLAN.md is the retained attachment and .factory/PLAN.md is its implementation destination.'
 
 DIRECTOR = '''Read the request and inherited scope. Retain PLAN.md with your direction, target asset paths,
 style bible references, integration constraints, and how the final result will be compared.
@@ -228,6 +233,33 @@ matches the reference's framing (same aspect and resolution, orthographic size f
 --layout art/scene/scene-layout.json --out <your workspace>/scene --required {required}` and look at scene.png with vision_analyze next to the reference. The reviewer captures the scene again independently. Every required requirement must be covered by an object that
 really delivers it: a missing element is reported as missing and the scene cannot be accepted, whatever it scores. Never claim coverage for an asset that does not exist.'''
 
+WEB_INTEGRATION_SCENE = '''Visual check (final integration of a web game): this game has no approved reference images, so the mockup of the art plan the human approved is its visual source of truth:
+{mockup} ({width}x{height}). The final review captures the game in a real browser and scores the whole screen against that mockup (pass is 80/100). Make that possible:
+1. Give the game a fixed capture state with the mockup's composition, drawn by the game's own code and assets: a URL query (for example index.html?scene=approved) that only sets the
+   game state (the pieces and where they are, the HUD values the mockup shows) and holds it. It never draws, loads or embeds the mockup image or any copy of it, and normal play without
+   the query is unchanged.
+2. Write art/scene/web-capture.json: {{"schema":"factory-web-capture/v1","page":"index.html?scene=approved","width":{width},"height":{height},"wait_ms":1000,"steps":[]}}
+   (steps are optional key presses such as {{"key":"Space"}} and waits such as {{"wait_ms":300}}). Put art/scene/ on .factory/include.txt.
+3. Check your own work: `python3 $HOME/.hermes/factory-skills/worker/web-scene/scripts/web_scene_capture.py --project PROJECT_DIR --reference {mockup} --out PROJECT_DIR/.factory/tmp/scene`,
+   then open scene.png with vision_analyze next to the mockup and fix what differs in how the game draws itself (colours, proportions, layout, HUD), never by copying the mockup.'''
+
+WEB_SCENE_GATE = '''Full-scene similarity gate (mandatory, blocking, pass is 80/100). This web game has no approved reference images, so the mockup of the art plan the human approved
+is its visual source of truth: {mockup}. Score the WHOLE game screen against the WHOLE mockup, never one asset.
+1. Capture the game yourself in your snapshot copy (never trust the writer's capture): `python3 $HOME/.hermes/factory-skills/worker/web-scene/scripts/web_scene_capture.py --project <src_dir>
+   --reference {mockup} --out "$HERMES_KANBAN_WORKSPACE/scene"`. It serves the copy on 127.0.0.1, renders it in headless Chrome with the capture spec art/scene/web-capture.json at the
+   mockup's size, and writes scene.png and scene-render.json with the browser's own attestation. If the game needs a build step, build it in the copy first. If the capture exits 3, no
+   scene exists: finish CHANGES_REQUIRED with a HIGH finding on art/scene/web-capture.json (the capture's stage and message; stage integrity is a BLOCKER on the copied file) and score nothing. Every entry in scene-render.json
+   engine.page_errors is a finding for the developer. Read the capture page's code: a page that draws, loads or embeds the mockup image (or a copy of it) is a BLOCKER finding.
+2. Run `python3 $HOME/.hermes/factory-skills/worker/art-review/scripts/scene_score.py --reference {mockup} --screenshot "$HERMES_KANBAN_WORKSPACE/scene/scene.png"
+   --render-record "$HERMES_KANBAN_WORKSPACE/scene/scene-render.json" --out scene-similarity.json --assets <every file that draws the screen: image files and the source files that render the board, pieces and HUD, comma separated>` and retain
+   scene-similarity.json, scene-render.json, the screenshot and scene-compared.png. Never estimate or invent the score. Exit 3 (blocked: no browser render, bad framing, no credential)
+   is an unresolved tool incident (blocked_tools), not a pass.
+3. comparison.json uses mode "rendered_in_engine" (the browser is this game's engine) with the screenshot as evidence. Add the score as a criterion: rule "SCENE: the whole screen
+   scores at least 80 against the approved mockup", expected ">= 80", observed the score, outcome pass or fail. Below 80: verdict CHANGES_REQUIRED with a HIGH finding per ranked
+   difference from scene-similarity.json, formatted `[scene] <impact>/5 <aspect>: <description> | responsible: <file> | repair: <instruction>`, path = the file that produces it (an
+   asset, or the source file that draws it). Add your own diagnosis of why the whole screen falls short and say what already matches and must be preserved. Repair the cause, never
+   the score. A difference that comes only from the capture state (piece positions or counts, HUD numbers) is fixed in the capture state, not in normal play. {brief}'''
+
 NO_VISUAL_JUDGEMENT = '''Do not judge how an art asset looks: its style, texture, palette, composition, level of detail or likeness to a reference. That is judged once, by the final art review of the complete game, and your opinion of it is never a finding at any severity. Review only technical correctness:
 code, data, file validity, import settings, security and what the task requires functionally (for an asset: that it exists, loads, has the required size, coverage and opacity). A technical defect in an asset file (corrupt, wrong size, wrong import) is still a finding.'''
 
@@ -258,6 +290,10 @@ RETRO = '''Analyze the retained project/task history: verification failures, rev
 stage outcomes and final integration. Retain RETRO.md with evidence references, root causes, and prioritized Factory improvements.
 Separate project defects from reusable improvements to Factory prompts, tooling, checks and workflow policy.
 For every proposal give the observed problem, evidence, proposed change, expected benefit and how to validate it.
+Also retain improvements.json, the same Factory proposals as data for the Factory's improvement backlog (project defects stay out of it):
+{"schema":"factory-improvements/v1","items":[{"title":"<short, stable name of the problem>","area":"prompts|tooling|checks|workflow|models|environment|dashboard",
+"priority":"high|medium|low","observed":"what went wrong in this run","evidence":["task or run ids, retained paths"],"proposal":"the change","validation":"how to show it worked"}]};
+title the problem, not this run, in a few generic words, so the same problem in another run gets the same title.
 Work read-only in scratch. Do not change Factory settings, prompts, profiles, code, or templates; do not publish.
 This is retrospective reporting, not PLAN preparation: retain RETRO.md, not a replacement project plan.
 Finish DONE, or BLOCKED with the exact missing capability.'''
@@ -265,9 +301,37 @@ Finish DONE, or BLOCKED with the exact missing capability.'''
 VERIFY = '''Verify the delivered work against the exact cumulative manifest: does it do what the TASK and the user's request need, and does nothing it touched break?
 Choose the methods that fit this work (tests, builds, running it, rendering it, reading the output, lint gates) and run the release audit. Report what you checked and how in metadata.verification
 (free form) and in your retained report. Verdict PASS when the work does what it should; FAIL otherwise, with one finding per problem ("F<n>|SEVERITY|file|what is wrong and how you saw it").
-Record repair_domains (code/art/audio) for failed asset or integration checks. When the project lacks a test or probe hook a developer could add, list it in metadata.harness_gaps;
+Record repair_domains (code/art/audio) for failed asset or integration checks. When the project lacks a test or probe hook a developer could add, list it in metadata.harness_gaps
+(advice: with a PASS verdict it blocks nothing; when the missing hook means you cannot tell whether the work does what it should, the verdict is FAIL and a finding says what could not be checked);
 when something essential cannot be checked because a tool or environment is missing, set metadata.environment_blocked true and name it in environment_gaps {"what": "missing tool"}. A missing tool is never a pass.
 Never use inline interpreter flags such as python -c or node -e (the safety guard blocks them): read files with the file tools or run a script file.'''
+
+RESOLVE = '''You are the Factory's recovery engineer. A production stage stopped and the deterministic recovery playbook could not fix it. Find the root cause and choose
+ONE recovery decision; the controller checks it and applies it. You decide; you never edit PROJECT_DIR yourself (read it freely with the file and terminal tools).
+PROJECT_CONTEXT.recovery holds the stop (reason and category), the task and its latest blocking findings, the stopped stage's own report, what the Factory already
+tried, the evidence files (absolute paths: read them) and the approved plans. Read the evidence before deciding: the stop text is a symptom, not the diagnosis.
+Retain two files in $HERMES_KANBAN_WORKSPACE and attach both with kanban_complete(artifacts=[...]): RESOLUTION.md (root cause, evidence, decision, why it is safe)
+and resolution.json:
+{"schema":"factory-resolution/v1","diagnosis":"the root cause in plain words (40+ characters)","decision":"<one of the decisions below>","task":"<the task id from
+PROJECT_CONTEXT.recovery.task, or null>","escalate":0,"note_to_worker":"what the next attempt must do differently (20+ characters; it is shown on that card)", ...}
+Decisions:
+- retry: the stopped stage runs again with note_to_worker; set "escalate" 1 or 2 for a stronger model. For a worker that can succeed with clearer direction.
+- amend_task: also give "amend":{"description":"the whole corrected task description","preserve":[optional]}. For a task that is wrong, contradictory or
+  impossible as written (for example a file that must contain a hash of itself). The id, owner, dependencies and visual requirements stay; completed tasks never
+  change. The stopped stage runs again with the amended task. "amend" may also be added to retry or extra_repairs.
+- dismiss_findings: "dismiss":[{"finding":"<the start of the blocking finding, e.g. verifier:F2>","path":"<the file it cites>","claim":["1-5 words from the finding"],
+  "reason":"why it is wrong (20+ characters)","evidence":[{"kind":"file|test|log|inspection","ref":"<path or command>","summary":"what it shows (10+ characters)"}]}].
+  Only for findings the evidence shows are false or contradict the approved plan. The gate then re-judges the existing evidence. Security-reviewer and art-reviewer
+  findings are never dismissed this way. A failed check is never dismissed: fix it or amend the task.
+- extra_repairs: "repairs":1|2 (with "escalate" for a stronger repair model). For real findings the repairs were converging on.
+- replan: "reason":"what the plan gets wrong (40+ characters)". The architect revises the plan; completed tasks stay. For missing, mis-split or mis-ordered tasks.
+- factory_defect: "defect":{"where":"the Factory file, tool or card text at fault","what":"what in the Factory is wrong (40+ characters)","fix":"the change that
+  would fix it"}. When the Factory's own code, tools or instructions make every decision above fail (for example a check that no correct output can pass). The
+  run waits for a fixed Factory and runs the stopped stage again by itself after the next deploy. Never for a problem in the game's own work.
+- escalate_to_human: "human":{"question":"the one decision the owner must make","context":"what happened, in plain words","options":[{"label":"...","consequence":"..."}],
+  "recommendation":"which option and why"}. Only for the product's creative direction, its scope or budget, or when no decision above can work and the Factory is not at fault.
+Never lower what a task must deliver, never mark work complete, never invent evidence, never weaken a check so that it passes. The approved art direction and the
+plan's intent are fixed. Finish VERDICT=DONE with both files attached (VERDICT=BLOCKED only if you cannot read the evidence at all).'''
 
 INTEGRATION_GOAL = ('Assemble every task\'s output into the complete product and make it work as a whole: it does what the user\'s request asks, the directors\' '
                     'plans are delivered, and nothing a task built is lost or broken by another. Fix integration problems you find.')
@@ -293,9 +357,20 @@ def project_card(definition, stage, cycle, context, inputs, project, task=None):
         details['human_feedback'] = project['director_feedback'][stage.profile]
     if project.get('recovery_note'):
         details['human_recovery_note'] = project['recovery_note']
+    if project.get('supervisor_note') and not stage.key.startswith('project-resolve'):
+        # The Factory's own recovery decision for this attempt (diagnosis and what to do differently); a human note above it still wins.
+        details['factory_recovery_note'] = project['supervisor_note']
+    if stage.key.startswith('project-resolve') and project.get('resolving'):
+        details['recovery'] = project['resolving'].get('dossier')
+    guidance = (project.get('task_guidance') or {}).get(task['id']) if task else None
+    if guidance:
+        # The AI diagnosis of this task's earlier stop and what to do differently: it holds until the task passes.
+        details['factory_guidance'] = guidance['note']
+        if guidance.get('report'):
+            details['factory_guidance_report'] = guidance['report']
     if task:
         from .project_decisions import constraints_of
-        shown = constraints_of(project)
+        shown = constraints_of(project, task['id'])
         if shown:
             details['constraints'] = [{k: c[k] for k in ('id', 'kind', 'reason', 'preserve', 'paths', 'colors', 'rules') if c.get(k)} for c in shown]
     if project.get('handoff_rejections', {}).get(stage.key):
@@ -317,6 +392,14 @@ def project_card(definition, stage, cycle, context, inputs, project, task=None):
     text = '\nPROJECT_WORKFLOW_VERSION 2\nPROJECT_CONTEXT ' + json.dumps(details, sort_keys=True)
     if task:
         text += '\nThis cycle is about the TASK. Inherit the directors\' plans and architecture; do not substitute current defaults.'
+        if task.get('amended'):
+            text += ('\nThis TASK was amended by the Factory after it proved wrong as planned (PROJECT_CONTEXT.factory_guidance or factory_recovery_note says why): '
+                     'where an approved plan file says otherwise about this task, the TASK description here wins.')
+        if guidance:
+            text += ('\nPROJECT_CONTEXT.factory_guidance is the Factory\'s diagnosis of an earlier stop of this task and what the next attempt must do differently'
+                     + (' (the full report is PROJECT_CONTEXT.factory_guidance_report; read it)' if guidance.get('report') else '') + '. '
+                     'Follow it where it applies to your stage; the TASK and the gates still decide what passes. Findings in DECISIONS that predate the diagnosis may rest on '
+                     'a premise it corrected (for example a tool defect that has since been fixed): still deliver what they ask for, in the way the diagnosis and the TASK describe.')
         text += '\nPreserve outputs of completed tasks. Keep the cumulative manifest so the final integration snapshot includes the whole project.'
         card['title'] = task['title'] + ' · ' + card['title']
     if stage.key == 'project-plan-review':
@@ -324,6 +407,11 @@ def project_card(definition, stage, cycle, context, inputs, project, task=None):
     if stage.profile == 'factory-retro':
         card['body'] = card['body'].replace(PREPARE_OUTPUT, 'Create RETRO.md; do not modify PROJECT_DIR.')
         text += '\nPROJECT_HISTORY ' + json.dumps(project.get('history', []), sort_keys=True)
+    if stage.key.startswith('project-resolve'):
+        # The resolver gets the relevant history in PROJECT_CONTEXT.recovery.evidence, not the whole project history.
+        resolution_output = 'Create RESOLUTION.md and resolution.json in $HERMES_KANBAN_WORKSPACE and attach both; do not modify PROJECT_DIR.'
+        card['body'] = card['body'].replace(PREPARE_OUTPUT + PREPARE_CONTRACT, resolution_output).replace(PREPARE_OUTPUT, resolution_output)
+        card['title'] = 'Recovery decision · ' + card['title']
     card['body'] += text
     if stage.profile == 'factory-retro':
         card['skills'].append('factory-retro')
