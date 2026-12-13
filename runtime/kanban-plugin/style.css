@@ -5,6 +5,8 @@
  * active dashboard theme. No hardcoded palette.
  */
 
+@import url("./factory-floor.css");
+
 .hermes-kanban {
   width: 100%;
 }
@@ -1032,6 +1034,7 @@
 }
 .hermes-kanban-boardswitcher-compact {
   display: flex;
+  flex-wrap: wrap;
   justify-content: flex-end;
   padding: 0 0.25rem;
   gap: 0.5rem;

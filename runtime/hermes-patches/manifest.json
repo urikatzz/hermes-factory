@@ -66,14 +66,39 @@
    ],
    "files": [
     {
+     "path": "plugins/kanban/dashboard/dist/factory-crew.webp",
+     "new": true,
+     "sha256": "3516f5e38ef6db702f74cf04bf7e67a3ed53116914b4b90898c1764f234379f7"
+    },
+    {
+     "path": "plugins/kanban/dashboard/dist/factory-floor.css",
+     "new": true,
+     "sha256": "a6f53de97df97d12d8ffb4fd37fac97f0c3cc264e6035212227bd6a0f6f4f309"
+    },
+    {
+     "path": "plugins/kanban/dashboard/dist/factory-floor.mjs",
+     "new": true,
+     "sha256": "5e3dae7ea53d1889e693aa805eaffb5dd71e04a40bab55520e8a5935e77cb298"
+    },
+    {
+     "path": "plugins/kanban/dashboard/dist/factory-lounge.webp",
+     "new": true,
+     "sha256": "df3c8f52bc2cad191ae9e8ca220c91222ddd2701eb600c27e67d5db7bf095fa7"
+    },
+    {
+     "path": "plugins/kanban/dashboard/dist/factory-room.webp",
+     "new": true,
+     "sha256": "977af563337e0d429ba8f1afeec91a6bae3eb0248e652f5e4abb52efa2eb8bc9"
+    },
+    {
      "path": "plugins/kanban/dashboard/dist/index.js",
      "new": false,
-     "sha256": "6eafd850d7c8c0c0a5a305c9132ca00bd1dbf4ad6c554a85ec604390ca0c084a"
+     "sha256": "2fe71b44b3e8bc156fb71a28c09a6b22ebd60f21104c8d0352f095a25bacb04c"
     },
     {
      "path": "plugins/kanban/dashboard/dist/style.css",
      "new": false,
-     "sha256": "1fa6f1bb425e23a134b77889a6c1841406bf818ce82a625525d4ebc20b4fdc69"
+     "sha256": "75f1edd94c7743b5718d269e4371c58ff1cb062637821ac9f74b3ccc0b18c4ef"
     },
     {
      "path": "plugins/kanban/dashboard/plugin_api.py",
@@ -81,7 +106,7 @@
      "sha256": "efa91cf575e89cc7d9ef618f596bce62b687051bd43ce6d164468a2c95ecd796"
     }
    ],
-   "description": "Kanban dashboard: awaiting-approval column and run-board aware API"
+   "description": "Kanban dashboard with the awaiting-approval column, run-board support and animated factory floor"
   },
   {
    "id": "0003-owner-applies-worker-model",

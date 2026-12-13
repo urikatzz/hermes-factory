@@ -220,7 +220,12 @@
       el('dt', { textContent: 'Where it is' }), el('dd', { textContent: PHASES[run.phase] || (run.phase ? run.phase : '—') }),
       doing.length ? el('dt', { textContent: 'Working on now' }) : null, doing.length ? el('dd', { textContent: doing.join(', ') }) : null,
       run.branch ? el('dt', { textContent: 'Branch' }) : null, run.branch ? el('dd', { className: 'rb-mono', textContent: run.branch }) : null,
-      el('dt', { textContent: 'Board' }), el('dd', { className: 'rb-mono', textContent: run.board_id + (run.root_id ? ' · root ' + run.root_id : '') }),
+      el('dt', { textContent: 'Board' }), el('dd', { className: 'rb-mono' },
+        run.board_id + (run.root_id ? ' · root ' + run.root_id : ''),
+        run.board_id && ['active', 'paused'].includes(run.status) ? el('a', {
+          href: 'http://127.0.0.1:9119/kanban?view=floor&board=' + encodeURIComponent(run.board_id),
+          target: '_blank', rel: 'noopener noreferrer', textContent: 'View factory floor ↗', className: 'run-floor-link',
+        }) : null),
       run.reason ? el('dt', { textContent: 'Last reason' }) : null, run.reason ? el('dd', { textContent: run.reason }) : null);
     const cards = (run.blockers || []).map(b => ({ ...b, board_id: run.status === 'active' || run.status === 'paused' ? run.board_id : '' }));
     const open = cards.filter(b => !b.superseded);

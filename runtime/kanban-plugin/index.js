@@ -94,6 +94,7 @@
   const FALLBACK_COLUMN_LABEL = {
     triage: "Triage",
     todo: "Todo",
+    scheduled: "Scheduled",
     ready: "Ready",
     running: "In Progress",
     blocked: "Blocked",
@@ -278,6 +279,20 @@
   // can inspect any board without shifting the CLI's active board out
   // from under a terminal they left open.
   const LS_BOARD_KEY = "hermes.kanban.selectedBoard";
+  const LS_VIEW_KEY = "hermes.kanban.boardView";
+
+  // Opening a run link doesn't re-pin the dashboard or change the CLI board.
+  function linkedBoard() {
+    const slug = new URLSearchParams(window.location.search).get("board");
+    return slug && /^[a-z0-9][a-z0-9_-]{0,63}$/.test(slug) ? slug : null;
+  }
+
+  function updateLink(key, value) {
+    const url = new URL(window.location.href);
+    if (!url.searchParams.has(key)) return;
+    url.searchParams.set(key, value);
+    window.history.replaceState(window.history.state, "", url);
+  }
 
   function readSelectedBoard() {
     try {
@@ -625,10 +640,32 @@
   // Root page
   // -------------------------------------------------------------------------
 
+  // Relative import keeps the dashboard's profile and reverse-proxy prefix.
+  // The room and crew are only requested by people using this view.
+  const FactoryFloor = React.lazy(() => import("./factory-floor.mjs").then(module => ({
+    default: module.createFactoryFloor({ React, useI18n, tx, getColumnLabel }),
+  })));
+
+  function BoardViewSwitch({ floor, onChange }) {
+    const { t } = useI18n();
+    function option(isFloor, label, path) {
+      return h("button", {
+        type: "button", "aria-pressed": floor === isFloor,
+        onClick: () => onChange(isFloor),
+      }, h("svg", {
+        width: 16, height: 16, viewBox: "0 0 24 24", fill: "none", stroke: "currentColor",
+        strokeWidth: 1.8, strokeLinejoin: "round", strokeLinecap: "round", "aria-hidden": true,
+      }, h("path", { d: path })), label);
+    }
+    return h("div", { className: "hermes-kanban-view", role: "group", "aria-label": tx(t, "boardView", "Board view") },
+      option(false, tx(t, "columns", "Columns"), "M3 4h18v16H3z M9 4v16 M15 4v16"),
+      option(true, tx(t, "floor.title", "Factory floor"), "M3 20V9l6 4V9l6 4 1-10h4l1 17z M7 16h1m3 0h1m3 0h1"));
+  }
+
   function KanbanPage() {
     const { t } = useI18n();
     const kanbanDialogs = useKanbanDialogs(t);
-    const [board, setBoard] = useState(() => readSelectedBoard() || null);
+    const [board, setBoard] = useState(() => linkedBoard() || readSelectedBoard());
     const [boardList, setBoardList] = useState([]);      // [{slug, name, counts, ...}]
     const [showNewBoard, setShowNewBoard] = useState(false);
     const [showBoardSettings, setShowBoardSettings] = useState(false);
@@ -650,7 +687,14 @@
     const [assigneeFilter, setAssigneeFilter] = useState("");
     const [includeArchived, setIncludeArchived] = useState(false);
     const [search, setSearch] = useState("");
+    const [orderFilter, setOrderFilter] = useState("");
     const [laneByProfile, setLaneByProfile] = useState(true);
+    const [floor, setFloor] = useState(() => {
+      const view = new URLSearchParams(window.location.search).get("view");
+      if (view === "floor" || view === "columns") return view === "floor";
+      try { return window.localStorage.getItem(LS_VIEW_KEY) === "floor"; }
+      catch (_e) { return false; }
+    });
     const [configApplied, setConfigApplied] = useState(false);
 
     const [selectedTaskId, setSelectedTaskId] = useState(null);
@@ -721,7 +765,8 @@
           // default so the UI doesn't hang on a 404.
           if (board && board !== "default" && !boards.find(function (b) { return b.slug === board; })) {
             setBoard("default");
-            writeSelectedBoard("default");
+            if (linkedBoard()) updateLink("board", "default");
+            else writeSelectedBoard("default");
           }
         })
         .catch(function () { /* non-fatal */ });
@@ -1172,9 +1217,11 @@
       cursorRef.current = 0;
       setLoading(true);
       setBoard(nextSlug);
+      updateLink("board", nextSlug);
       writeSelectedBoard(nextSlug);
       // Reset filters so stale search/tenant/assignee don't persist across boards.
       setSearch("");
+      setOrderFilter("");
       setTenantFilter("");
       setAssigneeFilter("");
       setIncludeArchived(false);
@@ -1285,6 +1332,15 @@
         h(BoardSwitcher, {
           board: board,
           boardList: boardList,
+          view: h(BoardViewSwitch, { floor, onChange: function (next) {
+            if (next === floor) return;
+            clearSelected();
+            setOrderFilter("");
+            setFloor(next);
+            updateLink("view", next ? "floor" : "columns");
+            try { window.localStorage.setItem(LS_VIEW_KEY, next ? "floor" : "columns"); }
+            catch (_e) { /* No persistence in private mode. */ }
+          } }),
           onSwitch: switchBoard,
           onNewClick: function () { setShowNewBoard(true); },
           onSettingsClick: function () { setShowBoardSettings(true); },
@@ -1316,6 +1372,7 @@
         }),
         h(BoardToolbar, {
           board: boardData,
+          floor, setOrderFilter,
           tenantFilter, setTenantFilter,
           assigneeFilter, setAssigneeFilter,
           includeArchived, setIncludeArchived,
@@ -1341,7 +1398,15 @@
           dialogProps: kanbanDialogs.dialogProps,
           dialogState: kanbanDialogs.dialogState,
         }),
-        h(BoardColumns, {
+        floor ? h(ErrorBoundary, null,
+          h(React.Suspense, { fallback: h("p", null, tx(t, "floor.loading", "Loading factory floor…")) },
+            h(FactoryFloor, {
+              key: board, board: boardData, columns: filteredBoard.columns,
+              search, assigneeFilter, tenantFilter, onOpen: setSelectedTaskId,
+              filter: orderFilter, setFilter: setOrderFilter,
+            })
+          )
+        ) : h(BoardColumns, {
           board: filteredBoard,
           boardMeta: boardList.find(function (item) { return item.slug === board; }) || null,
           laneByProfile,
@@ -2138,6 +2203,7 @@
         className: "hermes-kanban-boardswitcher-compact",
         title: tx(t, "boardSwitcherHint", "Boards let you separate unrelated streams of work"),
       },
+        props.view,
         h(Button, {
           onClick: props.onNewClick,
           size: "sm",
@@ -2179,6 +2245,7 @@
             h(BoardProjectBadge, { board: current, onUnbind: props.onUnbindProject }),
           ),
         ),
+        props.view,
         h("div", { className: "flex-1" }),
         h(DocsLink, null),
         h(Button, {
@@ -2592,7 +2659,7 @@
         }),
         tx(t, "showArchived", "Show archived"),
       ),
-      h("label", { className: "flex items-center gap-2 text-xs",
+      !props.floor && h("label", { className: "flex items-center gap-2 text-xs",
                    title: "Group the Running column by assigned profile" },
         h(Checkbox, {
           checked: props.laneByProfile,
@@ -2617,6 +2684,7 @@
           props.setTenantFilter("");
           props.setAssigneeFilter("");
           props.setIncludeArchived(false);
+          props.setOrderFilter("");
         },
         size: "sm",
         title: "Clear all active filters (search, tenant, assignee, archived).",

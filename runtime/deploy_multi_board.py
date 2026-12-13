@@ -17,7 +17,9 @@ HOME = Path(os.environ.get('HERMES_HOME') or Path.home() / '.hermes')
 
 PLUGIN_MODULES = ['board_registry.py', 'run_boards.py', 'factory_creation.py', 'task_settings_store.py', 'hermes_compat.py']
 DASH_MODULES = PLUGIN_MODULES + ['runs_service.py', 'runs_http.py', 'http_server.py']
-DASH_ASSETS = ['live.html', 'runs.html', 'runs.js']
+DASH_ASSETS = ['timeline.css', 'live.html', 'runs.html', 'runs.js']
+KANBAN_ASSETS = ['factory-room.webp', 'factory-lounge.webp', 'factory-crew.webp',
+                 'factory-floor.mjs', 'factory-floor.css', 'style.css', 'index.js']
 DASH_SCRIPTS = ['factory_boards.py', 'resume_factory_workflow.py', 'serve_factory_dashboard.py', 'bundle_factory_plugin.py']
 CRON = ['factory_lib.py', 'factory_intake.py', 'factory_alerts.py', 'factory_publish.py', 'factory_watchdog.py', 'factory_resume_rate_limit.py', 'factory_status.py', 'factory_patch_check.py']
 CRON_TESTS = ['sandbox.py', 'test_boards.py']
@@ -60,7 +62,8 @@ def main():
         put(RUNTIME / 'factory-scripts/tests' / name, HOME / 'scripts/tests' / name, dry)
     kanban = HOME / 'hermes-agent/plugins/kanban/dashboard'
     put(RUNTIME / 'kanban-plugin/plugin_api.py', kanban / 'plugin_api.py', dry)
-    put(RUNTIME / 'kanban-plugin/index.js', kanban / 'dist/index.js', dry)
+    for name in KANBAN_ASSETS:
+        put(RUNTIME / 'kanban-plugin' / name, kanban / 'dist' / name, dry)
 
 
 if __name__ == '__main__':

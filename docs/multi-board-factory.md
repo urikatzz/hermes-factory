@@ -3,6 +3,21 @@
 Ticket intake stays on the `default` board. Every new factory run gets its own Hermes board, which holds the workflow root, stage
 and worker cards, findings, approvals and retries. Existing roots on `default` are untouched and keep working.
 
+## Factory floor
+
+Choose **Factory floor** beside **Columns** in Kanban, or open the [local factory floor](http://127.0.0.1:9119/kanban?view=floor).
+The Timeline and Runs headers link to this view. On an active or paused run, **View factory floor** opens the specific
+run board in a new tab. Opening that link leaves the saved board and the CLI selection alone.
+
+Each profile appears once on the selected board. A running card puts its owner at a workstation. When the last running
+card stops, the worker walks to the break room. Queued, blocked, review and completed cards can all belong to someone
+on break. The badge by the name shows the status of the card you can open. Profiles without a card get a coffee badge.
+Use the arrows to page through a room and the pause button to stop animation. The board keeps updating while paused.
+
+Click a worker with a card or a row in **Work orders** to open the existing task drawer. The work-order filter only
+narrows the list. The board filters also narrow the team. **Columns** still provides the usual drag and bulk actions.
+The floor uses Kanban's existing update stream and never starts work or changes a card when a character moves.
+
 ## Architecture
 
 | Piece | Where | Job |

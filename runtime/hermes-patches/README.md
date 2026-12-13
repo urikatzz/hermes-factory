@@ -7,7 +7,7 @@ git patches against upstream, so they survive updates and can be reapplied.
 | Patch | What it carries |
 | --- | --- |
 | `patches/0001-factory-kanban-core.patch` | `kanban_db_mutation_guard`, `kanban_db_task_creation`, `kanban_db_worker_model`, their wiring in `kanban_db*.py`, `kanban_swarm.py`, `kanban_transfer.py`, and the hook names (`resolve_kanban_worker_model`, `before_kanban_task_create`, `before_kanban_task_mutation`) in `plugins.py` |
-| `patches/0002-kanban-dashboard-plugin.patch` | The kanban dashboard's awaiting-approval column and run-board aware API |
+| `patches/0002-kanban-dashboard-plugin.patch` | The awaiting-approval column, run-board support and the animated factory floor with its break room. |
 
 `manifest.json` lists the files each patch produces with their sha256 and the upstream commits the set was verified with.
 
@@ -32,6 +32,11 @@ python3 runtime/hermes-patches/hermes_patches.py apply           # backs up repl
    python3 runtime/hermes-patches/hermes_patches.py apply
    ```
    Commit the regenerated patches and manifest.
+
+The floor module, stylesheet and three WebP files live under `runtime/kanban-plugin/`. Keep the static files there
+in sync with `plugins/kanban/dashboard/dist/` in the disposable checkout before exporting. Export includes Git
+binary patches so a clean install also restores the artwork. Run `node --test tests/kanban/factory-floor.test.mjs`
+to check the worker transitions. The Python patch tests also check that both install paths ship the same files.
 
 ## Automatic detection
 

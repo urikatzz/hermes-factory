@@ -16,6 +16,18 @@ Final integration repeats the cycle over the assembled project with the complete
 
 See the [project workflow guide](docs/project-workflows.md) for the execution contract, installation, and verification. The runtime source in [`runtime/factory-dashboard`](runtime/factory-dashboard) is installed into an existing Hermes home rather than run from this checkout.
 
+## Factory floor
+
+In Kanban, choose **Factory floor** next to **Columns** or [open the local dashboard](http://127.0.0.1:9119/kanban?view=floor). Agents operate equipment while they have a running card on the selected board. When their last running card stops, they walk to the break room until work starts again.
+
+<p align="center">
+  <img src="docs/images/factory-floor.jpg" alt="Kanban factory floor with agents operating machinery and handling packages, a break room with armchairs, and a work orders list showing 9 of 21 cards done." width="100%">
+  <br>
+  <em>Sample board with four agents at work and five on break.</em>
+</p>
+
+Click an agent with an assigned card or a row in **Work orders** to open the task. The [factory floor guide](docs/multi-board-factory.md#factory-floor) explains how to switch between runs, filter cards and pause animations.
+
 ## Requirements
 
 - **Python 3.11+** for the Python tools. The core lint, synthesis, and benchmark code uses only the standard library.

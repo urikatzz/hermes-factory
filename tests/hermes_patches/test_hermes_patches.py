@@ -61,6 +61,16 @@ class PatchSetTests(unittest.TestCase):
         self.assertTrue(files['hermes_cli/guard.py']['new'] and not files['hermes_cli/a.py']['new'])
         self.assertEqual(len(manifest['verified_with'][0]), 40)
 
+    def test_export_and_apply_restore_binary_dashboard_assets_byte_for_byte(self):
+        payload = b'RIFF\0\x98\x80\x00WEBP' + bytes(range(256))
+        (self.tree / 'hermes_cli/floor.webp').write_bytes(payload)
+        self.assertEqual(self.run_cli('export', '--tree', str(self.tree))[0], 0)
+        clean = upstream(self.root / 'clean')
+        code, out = self.run_cli('--source', str(clean), 'apply')
+        self.assertEqual(code, 0, out)
+        self.assertEqual((clean / 'hermes_cli/floor.webp').read_bytes(), payload)
+        self.assertEqual(self.run_cli('--source', str(clean), 'status')[0], 0)
+
     def test_a_patched_tree_is_applied_and_a_pristine_one_is_missing_but_appliable(self):
         self.assertEqual(self.run_cli('--source', str(self.tree), 'status')[0], 0)
         clean = upstream(self.root / 'clean')

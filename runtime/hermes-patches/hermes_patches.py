@@ -158,7 +158,7 @@ def cmd_export(args):
     for patch in manifest['patches']:
         for spec in patch['pathspecs']:
             git(tree, 'add', '-N', '--', spec)  # make new files visible to diff
-        diff = git(tree, 'diff', '--no-color', 'HEAD', '--', *patch['pathspecs'])
+        diff = git(tree, 'diff', '--binary', '--no-color', 'HEAD', '--', *patch['pathspecs'])
         if diff.returncode or not diff.stdout.strip():
             print('No changes under ' + ', '.join(patch['pathspecs']) + ' for ' + patch['id'], file=sys.stderr)
             return 2

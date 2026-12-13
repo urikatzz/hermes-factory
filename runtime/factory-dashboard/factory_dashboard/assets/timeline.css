@@ -6,3 +6,14 @@
 
 .profile-dialog label{display:block;margin-top:12px}.profile-dialog label input,.profile-dialog label select,.profile-dialog textarea{display:block;width:100%;box-sizing:border-box;margin-top:6px}.profile-dialog textarea{background:#10151e;color:#e9eef9;border:1px solid #354055;border-radius:8px;padding:10px;font:inherit}.settings-review{max-height:180px;overflow:auto;white-space:pre-wrap;font-size:12px}.lane-label .model-link{display:block;font-size:11px;overflow-wrap:anywhere}
 .workflow-summary{padding:16px 20px;border:1px solid var(--border,#303444);border-radius:12px;margin:12px 0;background:#171c28}.workflow-summary pre{white-space:pre-wrap;font:inherit;line-height:1.65}.workflow-dialog{width:min(760px,92vw)}.workflow-editor{display:grid;gap:14px}.workflow-editor fieldset{border:1px solid #394052;border-radius:10px;padding:14px;display:grid;gap:10px}.workflow-editor textarea{min-height:65px}.workflow-editor input[type=checkbox]{width:auto;margin-right:10px}.workflow-editor legend{padding:0 8px;color:#aabbd8}
+
+.factory-nav { display: flex; align-items: center; gap: 18px; margin: 0 20px 0 auto; font-size: 13px; }
+.factory-nav a { text-decoration: none; }
+.factory-nav a:hover { text-decoration: underline; }
+.factory-nav .floor-link { padding: 7px 11px; border: 1px solid #51436d; border-radius: 7px; color: #d8c9ff; background: #282038; font-weight: 600; }
+.run-floor-link { display: inline-block; margin-inline-start: 12px; font: 600 12px system-ui, sans-serif; }
+@media (max-width: 800px) {
+  .app-header:has(.factory-nav) { flex-wrap: wrap; height: auto; gap: 10px; padding: 10px 14px; }
+  .factory-nav { order: 1; width: 100%; gap: 12px; margin: 0; flex-wrap: wrap; font-size: 12px; }
+  .factory-nav .floor-link { margin-inline-start: auto; }
+}
