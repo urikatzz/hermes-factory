@@ -1,8 +1,7 @@
 {
  "format": 1,
  "verified_with": [
-  "8fc0374447313e276f6b9a2764bfc750190c966a",
-  "caafe5389ae585ef77387a962aee05b1bcf17029"
+  "2e0157dd930767521e3f9ed1a7f61a7b59a0576d"
  ],
  "patches": [
   {
@@ -14,12 +13,12 @@
     {
      "path": "hermes_cli/kanban_db.py",
      "new": false,
-     "sha256": "85684af55b441ff0da9c53909e0fc088dab88049588932bd7e17c5a68970ccee"
+     "sha256": "32662040d295d9a3b825a59ba70243829933dcf3391ee7fb45367c4f4789edca"
     },
     {
      "path": "hermes_cli/kanban_db_dispatch.py",
      "new": false,
-     "sha256": "89142c37f007f622cf6bd8e63123bf28e8a090ca0fa882335f587f573014eace"
+     "sha256": "8096334115fc8032f2fcf3743ef8b8918f12ae3f24f9c892d4b0044d3452972c"
     },
     {
      "path": "hermes_cli/kanban_db_graph.py",
@@ -30,6 +29,11 @@
      "path": "hermes_cli/kanban_db_mutation_guard.py",
      "new": true,
      "sha256": "91e04a3ede76334050bf938929b5de09d8a947df5cea697b53acd18f67814b49"
+    },
+    {
+     "path": "hermes_cli/kanban_db_schedule.py",
+     "new": false,
+     "sha256": "aef01bbb0126b34d82c2d410e9dad10217f0965f2ca5b3be899eb3630fabe52e"
     },
     {
      "path": "hermes_cli/kanban_db_task_creation.py",
@@ -54,7 +58,7 @@
     {
      "path": "hermes_cli/plugins.py",
      "new": false,
-     "sha256": "65008d07628c9eb590754ba7226b0ef98cd2f410b8a8b8f953b00b0d49150bdf"
+     "sha256": "0a48be75cbc5bc6cde37962c52443d87303df495034afbaab49a7b7f0033b9a1"
     }
    ],
    "description": "Kanban mutation guard, task-creation and worker-model hooks, dispatch/graph/swarm/transfer wiring, and the hook names the Factory plugin registers"
@@ -103,7 +107,7 @@
     {
      "path": "plugins/kanban/dashboard/plugin_api.py",
      "new": false,
-     "sha256": "efa91cf575e89cc7d9ef618f596bce62b687051bd43ce6d164468a2c95ecd796"
+     "sha256": "8513663e720eefa82b235006a0973c44370865b066db928734e44c68e9bb7f90"
     }
    ],
    "description": "Kanban dashboard with the awaiting-approval column, run-board support and animated factory floor"

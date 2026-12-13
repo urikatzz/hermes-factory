@@ -14,16 +14,24 @@ The orchestrator's scope is not final. If the architect finds the work needs a d
 
 The JSON contains `tasks`, each with `id`, `title`, `owner`, `needs`, and optionally `dependencies` (default none), a free-text `description` of the outcome, `visual`, `preserve` and `risk` (`normal` by default, or `high`). Owners are `developer`, `artist`, or `sound-designer`; `needs` uses the four scope booleans. Only structure is enforced: IDs are unique, dependency references must exist, and cycles are refused. Code tasks integrating art/audio must depend on the corresponding asset-production tasks. There are at most 40 small tasks per project.
 
-Wording, length and coverage are not validation errors; the architect learns them from the `task-writing` worker skill (`runtime/factory-skills/worker/task-writing`), which its card tells it to load. A project AC that no task states is not forgotten: the controller records it (`uncovered_acs`, event `plan_uncovered_acs`), the plan-review card lists it when that stage is enabled, and the final integration task always states each one as an explicit "not stated by any planned task" criterion with its text from `PLAN.md`.
+The architect uses the `task-writing` worker skill. It owns coverage of the request. The controller enforces the structure and dependencies. The following example shows a new game with one art task after the playable loop.
 
 ```json
 {
   "tasks": [
     {
+      "id": "first-playable",
+      "title": "Move to the exit and restart",
+      "owner": "developer",
+      "dependencies": [],
+      "description": "Launch the game, let the player move to the exit and start a second round. Include a repeatable runtime smoke test.",
+      "needs": {"art": false, "audio": false, "ui": false, "ux": true}
+    },
+    {
       "id": "sprites",
       "title": "Create the player sprite",
       "owner": "artist",
-      "dependencies": [],
+      "dependencies": ["first-playable"],
       "description": "A player sprite that matches the director plan",
       "needs": {"art": true, "audio": false, "ui": false, "ux": false}
     },
@@ -39,17 +47,53 @@ Wording, length and coverage are not validation errors; the architect learns the
 }
 ```
 
+## Choosing a workflow
+
+The New Factory task form offers **Review schedule** and **Playable loop** on v2 feature, bug and chore templates. Both default to automatic. CLI tickets support `--workflow-mode auto|light|full` and `--playable-first`. In a direct root, use `WORKFLOW_MODE: light` or `WORKFLOW_MODE: full` and optionally `PLAYABLE_FIRST: yes` above `REQUEST:`. Prompt text cannot change these choices.
+
+| Schedule | When it applies | Reviews |
+| --- | --- | --- |
+| Automatic | The scope worker sets `metadata.workflow_size` to `small` or `standard` separately from the four scope booleans. Only small work qualifies for light review. | Unclassified work uses full review. |
+| Light if eligible | One to three normal-risk tasks. Group setup, tests and short usage notes with the outcome they support. | Each task must pass independent verification. The whole project receives one final panel. |
+| Full | Explicit full selection, high-risk tasks, four or more tasks, architectural replans and standalone art or audio workflows. | Each task receives its own panel after verification. Final integration receives the complete panel. |
+
+The choice is stored in the project document, the `project_workflow_selected` event and the delivery record. The Runs page shows the decision and reason. Projects that already passed scope keep their existing behavior. Changing a default or restarting the gateway leaves a captured decision intact. The timeline displays historical reviewers as recorded, including retired profiles. New submissions and dispatch still require valid profiles.
+
+A light plan with one developer task covering the entire scope uses that task as final integration when there are no art or audio needs, approved references, playable milestone or requested QA. The writer and any fixer must use `fw.py manifest PROJECT_DIR --final`. With code and security review only, this is seven stages including scope, architecture and retrospective. The equivalent full path has eleven. These counts exclude retries.
+
+## Playable before content
+
+The scope worker sets `metadata.playable_first` for new games, playable prototypes and new core loops. The controller also recognizes clear new-game requests and accepts an explicit opt-in for existing projects. Routine edits to a game and standalone asset work do not need this milestone. Human approval of the art plan still comes before implementation.
+
+The first entry in `project-plan.json` must be `first-playable`, owned by a developer, with no dependencies and no art or audio needs. Every later entry must depend on it directly or transitively. This prevents a stalled or parked gameplay task from releasing asset and polish work. A malformed plan returns to the architect for bounded correction. Replanning preserves the requirement.
+
+The developer supplies an actual playable loop and a smoke test that drives the target runtime. The verifier reads the test, makes any independent checks needed and runs it in the fresh snapshot from the verifier's terminal. For a Node-based example, replace the smoke command with the project's own runner.
+
+```sh
+python3 "${HERMES_SKILL_DIR}/scripts/fw.py" playable "$SRC_DIR" -- node tests/play.js
+```
+
+The command must fail on broken play. Its last line is a JSON object of observed strings.
+
+```json
+{"input":"ArrowRight","before":"cell 0","after":"cell 1","outcome":"exit reached","restart":"back at cell 0"}
+```
+
+The helper checks the snapshot manifest before and after the test and writes `playable.json` to the scratch workspace. Attach it alongside `report.md` and the usual snapshot. A PASS requires one retained result with a changed state, the correct manifest, task and run, and a matching digest from a successful terminal call in the verifier's session. The controller never executes project code. The verifier remains responsible for checking that the test exercises real player controls and the intended experience.
+
+Broken play goes through repair. Missing evidence retries the verifier. An unavailable runtime stops the task. Integration must repeat the check, including after repairs. The `project_playable_verified` event records each passed milestone. The Runs page distinguishes pending, verified and verified at delivery.
+
 ## Task execution and repairs
 
 Dependency-ready tasks run serially because they write into one shared project directory and each writer rebuilds one cumulative manifest. Running independent tasks concurrently would need a separate workspace and manifest per task plus a merge step; that is not implemented. Every task inherits the captured director and architecture plans, dependencies, task description and model snapshot. Each task has separate stage keys, worker attempts, gate events and a bounded repair count; these live under the project root rather than creating independent untracked root cards.
 
-The sequence is writer → verifier → selected review panel. Verification must explicitly PASS with a matching manifest, successful release audit, and no failed checks or unavailable tools. No reviewer cards are materialized before this gate passes. Unlike the legacy policy, v2 does not waive an unavailable Unity environment into a verifier pass.
+Every writer goes to an independent verifier. Verification requires an explicit PASS on the matching manifest with the required checks available. Review starts only after verification. Light projects defer intermediate panels to integration.
 
-Code review and security review are required. Every task, high-risk tasks and final integration included, gets exactly one code reviewer (profile id `code-reviewer`). It runs whatever provider and model you set for that profile, Claude or otherwise. One UI/UX reviewer (profile id `ui-ux-reviewer`) runs when the task declares a UI or UX need; it checks both rendered layout and user flows. The art reviewer runs for tasks that need art. Audio has no specialist reviewer: the sound-designer and the verifier run the audio lint gate, and the code reviewer reads recipes and cue sheets.
+Panels include `code-reviewer` and `security-reviewer`. One `ui-ux-reviewer` covers layout and user flows when the task needs either. Art review is a final gate on the assembled result. The sound designer and verifier run the audio lint gate, and code review covers recipes and cue sheets.
 
 Blocking findings route to the owning specialist: art-reviewer → artist, and code/security/UI/UX findings → fixer. The verifier can declare `repair_domains: ["code", "art", "audio"]` to identify asset failures. Mixed repairs run serially and finish with a cumulative implementation manifest.
 
-Every repair restarts verification. The reviews that follow are scoped to what the repair touched: the reviewers who raised blocking findings, plus the reviewers of the repaired discipline (fixer → code and security reviewers, artist → art-reviewer, sound-designer → code reviewers). Approvals from untouched disciplines carry over within the task. Reviews that never ran stay owed: a repair after a failed first verification is still followed by the complete panel. Each gate event records `rereview` so carried approvals are visible. Final integration never carries an approval: every integration cycle runs the complete panel on the exact manifest that is delivered.
+Every repair restarts verification. Within a full workflow, task reviews after repairs cover the reviewers who raised findings, the disciplines the repair touched and any reviews still owed. The repair event records `rereview`, including `integration` for light intermediate tasks. A repaired delivery always gets the complete panel again on the exact manifest being delivered.
 
 The captured template's repair limit applies to each task and final integration separately.
 
@@ -105,11 +149,11 @@ A project declares its references in `docs/references.json` (or `art/references.
 
 ## Integration and retrospective
 
-After all tasks pass, the developer assembles the project and a final verifier-first cycle checks every project AC and the integrated visual/audio result. Only this cycle's manifest/snapshot can become the delivered project.
+After the tasks pass, the developer assembles the project and a final verifier-first cycle checks the entire request and integrated visual and audio result. An eligible single light task includes that assembly. Only the final manifest and snapshot can be delivered.
 
 Integration failures have an owner. A finding goes to the specialist that produces the file it names: an art file to the artist, an audio file to the sound-designer (when the project has them), anything else to the fixer. Reviewer findings and verifier `repair_domains` keep their normal routing. The developer only assembles; it never repairs. Integration does not reopen a completed task's cycle: repairs happen in the integration cycle, and a problem that needs new or different tasks goes back to the architect as a replan.
 
-`factory-retro` runs after a successful or unsuccessful project outcome. It writes retained `RETRO.md` with evidence, root causes, prioritized improvements, tradeoffs and validation steps. It has a scratch workspace and cannot apply improvements, modify Factory configuration, change outcomes, or publish. A missing retro report cannot silently become success.
+`factory-retro` runs after successful delivery checks. It writes retained `RETRO.md` with evidence, root causes, prioritized improvements, tradeoffs and validation steps. Its scratch workspace cannot change a project outcome or publish. A missing retro report cannot silently become success.
 
 ## A stopped task parks itself and its dependents, not the project
 
@@ -162,7 +206,7 @@ The scene the gate scores is built and rendered by the game engine, not composed
 - **Completeness.** `completeness` compares the approved reference's required requirement ids (computed by the controller, never taken from the capture) with the layout's `covers`. A scene that still misses required elements, such as dummies, HUD, strobe or the seat sled, can be scored (reported as a preliminary composition test) but `final_acceptance` is false and the controller refuses to accept it, whatever it scores; it is recorded as a failed attempt whose top difference names the missing elements. Only a human deferral excludes a requirement.
 - **Scoring backend.** `scene_score.py --backend auto` uses OpenRouter when a key is forwarded, else the machine's Codex login (`codex exec -i`), so no credential has to be handled. The model used is recorded in `scene-similarity.json`.
 - **Workflow.** The final integration writer builds the layout and checks it; the integration reviewer re-captures independently, scores, and below 80 (or when incomplete) reports CHANGES_REQUIRED with the ranked differences. Assets named go to the artist, scene settings (placement, camera, sorting, lighting) to the developer, within the existing repair budget and the scene ledger's rules.
-- **Engine script notes.** Sprites are unlit by default (`lighting: project` uses the project's 2D lights), and the first render pass only primes the renderers: in a freshly built URP 2D scene the first pass drew every sprite with the first sprite's texture, which hid every other sprite behind a nearly transparent one. A real-engine regression (`FACTORY_UNITY_REAL_TEST=1`) checks that each of two differently coloured sprites is drawn with its own texture.
+- **Engine script notes.** Sprites are unlit by default (`lighting: project` uses the project's 2D lights), and the first render pass only primes the renderers: in a freshly built URP 2D scene the first pass drew every sprite with the first sprite's texture, which hid every other sprite behind a nearly transparent one. A real-engine regression (`FACTORY_UNITY_REAL_TEST=1`) checks both sprite textures and the placement of a sprite with a custom pivot.
 
 ## Scope-aware start check for repairs
 

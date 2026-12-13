@@ -41,6 +41,32 @@ class DeployFactoryTest(unittest.TestCase):
         (self.home / 'scripts').mkdir()
         (self.home / 'scripts/factory_alerts.py').write_text('# old alerts\n')
 
+    def test_deploy_and_restore_the_installed_unity_capture_builder(self):
+        relative = 'factory_unity/editor/FactorySceneBuilder.cs'
+        builder = self.home / 'factory-skills/worker/unity-scene' / relative
+        builder.parent.mkdir(parents=True)
+        builder.write_text('// original builder')
+        self.assertEqual(run(self.home, '--label', 'unity').returncode, 0)
+        self.assertEqual(builder.read_bytes(), (REPO / relative).read_bytes())
+        self.assertFalse((builder.parent.parent / 'scene_capture.py').exists())
+        backup = next((self.home / 'backups').glob('unity-*'))
+        self.assertEqual(run(self.home, '--rollback', str(backup)).returncode, 0)
+        self.assertEqual(builder.read_text(), '// original builder')
+
+    def test_existing_patch_kit_updates_and_rolls_back_without_modifying_hermes(self):
+        kit = self.home / 'hermes-patches'
+        kit.mkdir()
+        (kit / 'manifest.json').write_text('{}')
+        done = run(self.home, '--label', 'kit')
+        self.assertEqual(done.returncode, 0, done.stderr)
+        for path in ('manifest.json', 'hermes_patches.py', 'probe_owner_model.py', 'patches/0001-factory-kanban-core.patch'):
+            self.assertEqual((kit / path).read_bytes(), (REPO / 'runtime/hermes-patches' / path).read_bytes())
+        self.assertFalse((self.home / 'hermes-agent').exists())
+        backup = next((self.home / 'backups').glob('kit-*'))
+        self.assertEqual(run(self.home, '--rollback', str(backup)).returncode, 0)
+        self.assertEqual((kit / 'manifest.json').read_text(), '{}')
+        self.assertFalse((kit / 'hermes_patches.py').exists())
+
     def test_deploy_verify_and_rollback(self):
         dry = run(self.home, '--dry-run')
         self.assertEqual(dry.returncode, 0, dry.stderr)
@@ -50,6 +76,7 @@ class DeployFactoryTest(unittest.TestCase):
 
         done = run(self.home, '--label', 'test')
         self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertFalse((self.home / 'hermes-patches').exists())
         tracked = (REPO / 'runtime/factory-dashboard/factory_dashboard/project_controller.py').read_bytes()
         for plugin in (self.home / 'plugins/factory-models', self.home / 'profiles/artist/plugins/factory-models'):
             self.assertEqual((plugin / 'factory_dashboard/project_controller.py').read_bytes(), tracked)

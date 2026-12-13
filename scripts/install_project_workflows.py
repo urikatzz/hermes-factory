@@ -14,6 +14,7 @@ import tempfile
 
 REPO = Path(__file__).resolve().parents[1]
 SOURCE = REPO / 'runtime/factory-dashboard'
+WORKERS = REPO / 'runtime/factory-skills/worker'
 sys.path.insert(0, str(SOURCE))
 
 from factory_dashboard.model_policy import ConfigurationError
@@ -97,19 +98,25 @@ def digest(data):
 
 def managed_text(original, *, skill=False):
     marker = '# Project workflow v2\n'
+    ending = ENDING + '\n'
+    block = MANAGED
+    if skill:
+        tracked = (WORKERS / 'factory-worker/SKILL.md').read_text()
+        block = tracked[tracked.index(marker):tracked.index(ending) + len(ending)]
     start = original.find(marker)
     if start >= 0:
-        ending = 'All existing Git/publishing restrictions, approval floors and factory-worker handoff identity checks still apply.\n\n'
         end = original.find(ending, start)
         if end < 0:
             raise ConfigurationError('Edited project managed block requires manual review')
         end += len(ending)
-        if original[start:end] not in (MANAGED, *RELEASED):
+        # The previous worker release had already removed the obsolete plan-review requirement.
+        prior_worker = skill and digest(original[start:end].encode()) == '688400d5c1a88278592a3d13caabe4fdad142ec85628d713fdca8e6737739a7d'
+        if original[start:end] not in (block, MANAGED, *RELEASED) and not prior_worker:
             raise ConfigurationError('Edited project managed block requires manual review')
-        return original[:start] + MANAGED + original[end:]
+        return original[:start] + block + original[end:]
     if skill:
         end = original.find('\n---', 4) + 4 if original.startswith('---\n') else 0
-        return original[:end] + '\n\n' + MANAGED + original[end:]
+        return original[:end] + '\n\n' + block + original[end:]
     return MANAGED + original
 
 
@@ -227,6 +234,12 @@ def release_files(home):
     worker = home / 'factory-skills/worker/factory-worker/SKILL.md'
     original = worker.read_text()
     files[worker] = managed_text(original, skill=True).encode()
+    for name in ('factory-worker/scripts/fw.py', 'task-writing/SKILL.md'):
+        target = home / 'factory-skills/worker' / name
+        content = (WORKERS / name).read_bytes()
+        if target.exists() and digest(target.read_bytes()) not in (digest(content), baseline['factory-skills/worker/' + name]):
+            raise ConfigurationError('Installed worker file changed since baseline: ' + name)
+        files[target] = content
     return files, roles
 
 

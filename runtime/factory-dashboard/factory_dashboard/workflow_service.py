@@ -84,9 +84,7 @@ class WorkflowDashboard:
         report=self._dashboard.report()
         report['configuration']['workflow_templates']=True
         for root in report['parents']:
-            snapshot=self._store.snapshot_for_task(self._board,root['id'])
-            root['workflow']=dict(label='Legacy workflow',legacy=True)
-            if snapshot and snapshot.workflow:
-                definition=asdict(snapshot.workflow)
-                root['workflow']=dict(legacy=False,definition=definition,state=self._read_state(root['id']))
+            workflow = root.setdefault('workflow', dict(label='Legacy workflow', legacy=True))
+            if not workflow['legacy']:
+                workflow['state'] = self._read_state(root['id'])
         return report

@@ -79,7 +79,11 @@ class PatchCheckTests(unittest.TestCase):
         out = self.check()
         self.assertIn("APPLIED BUT DO NOT WORK", out); self.assertIn("the owner ignored the captured selection", out)
         self.assertFalse(self.state()["behavior"]["ok"])
+        self.assertFalse(self.state()["ok"])
         self.assertEqual(self.check(), "")   # not re-announced every run
+        self.install_probe(True)
+        self.assertIn("present again", self.check())
+        self.assertTrue(self.state()["ok"])
 
     def test_a_working_probe_is_silent_and_a_probe_that_cannot_run_is_recorded_but_not_reported_as_broken(self):
         self.apply_by_hand(); self.install_probe(True)
@@ -88,6 +92,25 @@ class PatchCheckTests(unittest.TestCase):
         state = self.state(); state["behavior"] = {}; self.sb.set_state("hermes-patches.json", state)
         self.assertEqual(self.check(), "")
         self.assertIsNone(self.state()["behavior"]["ok"]); self.assertIn("could not run", self.state()["behavior"]["detail"])
+
+    def test_a_missing_probe_cannot_clear_a_known_failure(self):
+        self.apply_by_hand()
+        self.install_probe(False, "worker selection ignored")
+        self.check()
+        os.remove(os.path.join(self.patches, "probe_owner_model.py"))
+        self.assertEqual(self.check(), "")
+        self.assertFalse(self.state()["ok"])
+        self.install_probe(True)
+        self.assertIn("present again", self.check())
+        self.assertTrue(self.state()["ok"])
+
+    def test_a_changed_probe_invalidates_a_cached_success(self):
+        self.apply_by_hand()
+        self.install_probe(True)
+        self.check()
+        self.install_probe(False, "updated check failed")
+        self.assertIn("updated check failed", self.check())
+        self.assertFalse(self.state()["ok"])
 
     def test_missing_patches_alert_once_and_are_recorded(self):
         out = self.check()
@@ -138,15 +161,60 @@ class PatchCheckTests(unittest.TestCase):
         self.assertFalse(os.path.exists(os.path.join(self.source, "hermes_cli", "guard.py")))
         self.assertEqual(self.state()["conflicts"], ["0001-core"])
 
+    def intake_ready(self):
+        output = subprocess.check_output([sys.executable, "-c", "import factory_lib; print(factory_lib.hermes_patches_ok())"],
+                                         env=dict(os.environ, HOME=self.sb.home), cwd=SCRIPTS, text=True).strip()
+        self.assertIn(output, ("True", "False"))
+        return output == "True"
+
     def test_intake_pauses_while_patches_are_missing_and_resumes_when_restored(self):
-        probe = "import factory_lib; print(factory_lib.hermes_patches_ok())"
-        env = dict(os.environ, HOME=self.sb.home)
-        ask = lambda: subprocess.run([sys.executable, "-c", probe], cwd=SCRIPTS, env=env, capture_output=True, text=True).stdout.strip()
-        self.assertEqual(ask(), "True")  # no guard result yet: not blocked
-        self.check(); self.assertEqual(ask(), "False")
-        state = self.state(); state["checked_at"] = int(time.time()) - 7200  # a stale result does not block
-        self.sb.set_state("hermes-patches.json", state); self.assertEqual(ask(), "True")
-        self.apply_by_hand(); self.check(); self.assertEqual(ask(), "True")
+        self.assertTrue(self.intake_ready())  # no guard result yet
+        self.check()
+        self.assertFalse(self.intake_ready())
+        state = self.state()
+        state["checked_at"] = int(time.time()) - 7200  # time alone cannot fix a conflict
+        self.sb.set_state("hermes-patches.json", state)
+        self.assertFalse(self.intake_ready())
+        self.apply_by_hand()
+        self.check()
+        self.assertTrue(self.intake_ready())
+
+    def test_intake_does_not_reuse_a_green_result_during_or_after_an_update(self):
+        self.apply_by_hand()
+        self.install_probe(True)
+        self.check()
+        self.assertTrue(self.intake_ready())
+        lock = os.path.join(self.source, ".git", "index.lock")
+        open(lock, "w").close()
+        self.assertFalse(self.intake_ready())
+        os.unlink(lock)
+        git(self.source, "commit", "-q", "--allow-empty", "-m", "upstream revision")
+        self.assertFalse(self.intake_ready())
+        self.check()
+        self.assertTrue(self.intake_ready())
+
+    def test_intake_detects_a_same_revision_reset_before_the_next_probe(self):
+        self.apply_by_hand()
+        self.install_probe(True)
+        self.check()
+        self.assertTrue(self.intake_ready())
+        with open(os.path.join(self.source, "hermes_cli", "a.py"), "w") as f:
+            f.write(BASE)
+        self.assertFalse(self.intake_ready())
+        self.apply_by_hand()
+        self.check()
+        self.assertTrue(self.intake_ready())
+
+    def test_invalid_probe_data_suspends_intake_until_rechecked(self):
+        self.apply_by_hand()
+        self.install_probe(True)
+        self.check()
+        state = self.state()
+        state["behavior"] = "corrupt"
+        self.sb.set_state("hermes-patches.json", state)
+        self.assertFalse(self.intake_ready())
+        self.check()
+        self.assertTrue(self.state()["behavior"]["ok"])
 
 
 if __name__ == "__main__":

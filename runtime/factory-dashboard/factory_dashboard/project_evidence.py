@@ -46,6 +46,27 @@ def retained_json(artifacts, name):
         raise ConfigurationError('Invalid retained ' + name + ': ' + str(exc)) from exc
 
 
+def playable_evidence(artifacts, task_id, run_id, manifest):
+    """The worker helper emits canonical JSON and a digest in the verifier's terminal output."""
+    data = retained_json(artifacts, 'playable.json')
+    if not isinstance(data, dict) or data.get('schema') != 'factory-playable/v1':
+        raise ConfigurationError('Expected factory-playable/v1 from fw.py playable')
+    if data.get('manifest_sha12') != manifest or data.get('task_id') != task_id or data.get('run_id') != str(run_id):
+        raise ConfigurationError('playable.json must match this manifest, verifier task and run')
+    fields = ('input', 'before', 'after', 'outcome', 'restart')
+    if any(not isinstance(data.get(k), str) or not 1 <= len(data[k].strip()) <= 1000 for k in fields):
+        raise ConfigurationError('playable.json requires observations for ' + ', '.join(fields))
+    if data['before'].strip() == data['after'].strip():
+        raise ConfigurationError('playable.json shows no state change after input')
+    digest = hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()
+    return dict(receipt='factory-playable/v1:' + digest, **{k: data[k] for k in fields})
+
+
+def ran_play_test(events, receipt):
+    return any(e['name'] == 'terminal' and type(e.get('exit_code')) is int and e['exit_code'] == 0
+               and re.search(r"\bfw\.py['\"]?\s+playable\s", e['arguments']) and receipt in e['output'] for e in events)
+
+
 def plan_evidence(profile, task_id, metadata):
     plans = [Path(p) for p in metadata['artifacts'] if re.fullmatch(r'PLAN(?:_[0-9]+)?\.md', Path(p).name)]
     if len(plans) != 1 or plans[0].is_symlink() or not plans[0].is_file() or plans[0].stat().st_size > 262144:

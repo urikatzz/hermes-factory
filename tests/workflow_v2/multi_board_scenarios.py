@@ -65,6 +65,32 @@ class Scenarios(unittest.TestCase):
         with self.f.kbc.connect(path, board='unrelated-board') as conn:
             self.assertEqual(self.f.kb.get_task(conn, root).status, 'ready')
 
+    def test_small_change_delivers_with_one_final_panel_on_a_run_board(self):
+        _, board, root = self.run_for('Fix the label')
+        self.assertEqual(self.f.drive(board.board_id, root, workflow_size='small'), 7)
+        self.assertEqual(self.f.root_status(board.board_id, root), 'done')
+        self.assertEqual(self.f.phase(board.board_id, root), 'delivered')
+        with self.f.conn(board.board_id) as conn:
+            reviewers = conn.execute("SELECT profile FROM factory_workflow_stages WHERE root_id=? AND kind='review'", (root,))
+            self.assertCountEqual([r[0] for r in reviewers], ['code-reviewer', 'security-reviewer'])
+
+    def test_scheduling_cannot_bypass_the_controller_or_wake_a_retired_stage(self):
+        _, board, root = self.run_for('scheduled workflow')
+        kb = self.f.kb
+        with self.f.conn(board.board_id) as conn:
+            with self.assertRaisesRegex(self.f.mod('model_policy').ConfigurationError, 'workflow root'):
+                kb.schedule_task(conn, root, reason='root is managed')
+            stage = conn.execute('SELECT task_id FROM factory_workflow_stages WHERE root_id=?', (root,)).fetchone()[0]
+            self.assertTrue(kb.schedule_task(conn, stage, until='2000-01-01T00:00:00Z'))
+            kb.recompute_ready(conn)
+            self.assertEqual(kb.get_task(conn, stage).status, 'ready')
+            self.assertTrue(kb.schedule_task(conn, stage, until='2000-01-01T00:00:00Z'))
+            with conn:
+                conn.execute("UPDATE factory_workflow_roots SET phase='human_review' WHERE root_id=?", (root,))
+            kb.recompute_ready(conn)
+            self.assertEqual(kb.get_task(conn, stage).status, 'scheduled')
+            self.assertEqual(kb.get_task(conn, root).status, 'blocked')
+
     # ---- reliability: idempotency, duplicates, partial failure
     def test_03_provisioning_is_idempotent_and_never_duplicates(self):
         ticket = self.f.ticket('idem')

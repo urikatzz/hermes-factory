@@ -45,6 +45,10 @@ class ReleaseTests(unittest.TestCase):
             self.assertIn('factory-retro',store.read_defaults().roles)
             self.assertEqual(capture.preview({'type':'feature'}).execution_version,2)
             self.assertTrue((home/'profiles/factory-retro/plugins/factory-models/factory_dashboard/project_controller.py').is_file())
+            self.assertIn('fw.py" playable', worker.read_text())
+            self.assertIn('Original contract', worker.read_text())
+            self.assertEqual((worker.parent / 'scripts/fw.py').read_bytes(), (REPO / 'runtime/factory-skills/worker/factory-worker/scripts/fw.py').read_bytes())
+            self.assertIn('first-playable', (worker.parent.parent/'task-writing/SKILL.md').read_text())
             for role in ('architect','art-director','art-reviewer','code-reviewer'):
                 self.assertIn('vision',yaml.safe_load((home/'profiles'/role/'config.yaml').read_text())['platform_toolsets']['cli'],role)
                 self.assertIn('Authority, highest first',(home/'profiles'/role/'SOUL.md').read_text())
@@ -82,6 +86,13 @@ class ReleaseTests(unittest.TestCase):
         self.assertEqual(managed_text('Role intro\n\n'+_WITHOUT_TOOLS+'# Rest\n'),upgraded)
         self.assertIn('your tools are kanban and skills only',' '.join(MANAGED.split()))
         self.assertIn('do not apply',MANAGED)
+
+    def test_deployed_worker_instructions_are_accepted_by_the_installer_and_edits_are_preserved(self):
+        from install_project_workflows import managed_text
+        text = (REPO / 'runtime/factory-skills/worker/factory-worker/SKILL.md').read_text()
+        self.assertEqual(managed_text(text, skill=True), text)
+        with self.assertRaisesRegex(ValueError, 'manual review'):
+            managed_text(text.replace('metadata.playable_first', 'custom field'), skill=True)
 
     def test_plugin_bundle_contains_project_controller_and_policy(self):
         import importlib.util

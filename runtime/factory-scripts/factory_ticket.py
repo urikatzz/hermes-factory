@@ -11,6 +11,9 @@ p.add_argument("--title", required=True)
 p.add_argument("--project", default="", help="repo alias from state/factory/repos.json (default repo if omitted), an absolute path, or 'new'")
 p.add_argument("--type", default="feature", choices=["feature", "bug", "chore", "art", "audio"])
 p.add_argument("--request", required=True)
+p.add_argument("--workflow-mode", choices=["auto", "light", "full"], default="auto",
+               help="v2 review cadence. Light still uses full review for large or high-risk plans")
+p.add_argument("--playable-first", action="store_true", help="Require a verified gameplay loop first, including in an existing project")
 p.add_argument("--acceptance", default="", help=argparse.SUPPRESS)   # older callers: the text joins the request
 p.add_argument("--new-dir", default="")
 p.add_argument("--decompose", action="store_true", help="let `kanban decompose` split a large ticket first")
@@ -66,6 +69,10 @@ if not a.force:
 docker_note(a)
 cfg = load_config()
 lines = ["FACTORY_TICKET v1", "PROJECT: " + a.project, "TYPE: " + a.type]
+if a.workflow_mode != "auto":
+    lines.append("WORKFLOW_MODE: " + a.workflow_mode)
+if a.playable_first:
+    lines.append("PLAYABLE_FIRST: yes")
 if a.new_dir:
     lines.append("NEW_DIR: " + a.new_dir)
 if a.decompose:

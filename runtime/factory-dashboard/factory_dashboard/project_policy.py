@@ -3,6 +3,7 @@ import re
 from .model_policy import ConfigurationError
 from .findings import file_of, is_blocking, severity
 from .project_decisions import validate_preserve
+from .project_flow import FIRST_PLAYABLE
 
 V2_PROFILES = (
     'factory-orchestrator', 'architect', 'developer', 'fixer',
@@ -92,7 +93,7 @@ def rereview_profiles(panel, findings, repairs):
     return [p for p in panel if p in wanted]
 
 
-def validate_plan(document, scope):
+def validate_plan(document, scope, *, playable_first=False):
     validate_scope(scope)
     if not isinstance(document, dict) or 'tasks' not in document:
         raise ConfigurationError('Project plan must contain a tasks list')  # extra informational top-level keys are ignored
@@ -159,6 +160,15 @@ def validate_plan(document, scope):
 
     for key in by_id:
         visit(key)
+    if playable_first:
+        first = tasks[0]
+        if first['id'] != FIRST_PLAYABLE or first['owner'] != 'developer' or first['dependencies']:
+            raise ConfigurationError('Start with a developer task named first-playable with no dependencies')
+        if first['needs']['art'] or first['needs']['audio']:
+            raise ConfigurationError('first-playable must run before new assets. Set its art and audio needs to false')
+        independent = [t['id'] for t in tasks[1:] if FIRST_PLAYABLE not in ancestors[t['id']]]
+        if independent:
+            raise ConfigurationError('Every later task must depend directly or transitively on first-playable. Fix ' + ', '.join(independent))
     for task in ordered:
         if task['owner'] == 'developer':
             for domain, owner in [('art', 'artist'), ('audio', 'sound-designer')]:

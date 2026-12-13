@@ -68,7 +68,9 @@ class WorkflowController:
         legacy=fields.get('USER_ACCEPTANCE','').strip()   # roots queued before acceptance criteria were removed: the text is part of the request
         request=(request or task.body or task.title)+('\n\n'+legacy if legacy and legacy.lower()!='none' else '')
         header='\n'.join(l for l in header.splitlines() if not l.strip().startswith('USER_ACCEPTANCE:'))+('\n' if header.endswith('\n') else '')
-        return dict(root_id=task.id,project_dir=project,project_mode=mode,request=request,unity_ci=fields.get('UNITY_CI')=='yes',qa_tester=fields.get('QA_TESTER')=='yes',root_header=header)
+        return dict(root_id=task.id,project_dir=project,project_mode=mode,request=request,unity_ci=fields.get('UNITY_CI')=='yes',
+                    qa_tester=fields.get('QA_TESTER')=='yes',root_header=header,
+                    workflow_mode=fields.get('WORKFLOW_MODE', 'auto'), playable_first=fields.get('PLAYABLE_FIRST')=='yes')
 
     def _rows(self,conn,root,stage_key,cycle=None):
         return [dict(r) for r in conn.execute('SELECT * FROM factory_workflow_stages WHERE root_id=? AND stage_key=? AND cycle=? ORDER BY evidence_retry DESC', (root['root_id'],stage_key,root['cycle'] if cycle is None else cycle))]

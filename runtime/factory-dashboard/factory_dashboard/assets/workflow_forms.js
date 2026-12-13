@@ -11,14 +11,29 @@ const FactoryWorkflowForms=(()=>{
  function summaryText(workflow){
   if(!workflow||workflow.legacy)return 'Legacy workflow';
   const d=workflow.definition||workflow;
-  if(d.execution_version===2)return `${d.name} · revision ${d.revision} · Project workflow v2\nOrchestrator → relevant art/audio directors → architect → plan review → small dependent tasks\nEach task: writer → verifier PASS → one code reviewer + security + relevant specialist/UX/UI reviews\nRepair: fixer / artist / sound-designer → verifier → affected reviews · up to ${d.max_repairs} cycles, then back to the architect (2 replans per project)\nFinal integration → verifier → complete review panel → factory-retro`;
+  if(d.execution_version===2){
+   const heading=d.name+' · revision '+d.revision+' · Project workflow v2';
+   if(workflow.definition)return heading+'\nCaptured reviewers · '+d.reviewers.map(r=>r.profile).join(', ');
+   const summary=[heading,'Scope → relevant directors → architect → verified tasks'];
+   if(!['art','audio'].includes(d.task_type)){
+    summary.push('Light groups 1–3 normal-risk tasks for one final review. Full reviews each task.',
+     'New games must pass a playable loop before content production and again at delivery.');
+   }
+   summary.push('Every delivery gets independent verification, all required reviewers and a retrospective.');
+   return summary.join('\n');
+  }
   return `${d.name} · revision ${d.revision}\n${d.prepare.profile} → ${d.implement.profile} → [${d.reviewers.map(r=>r.profile).join(' + ')} + ${d.verify.profile}]\nRepair: ${d.repair.profile} · up to ${d.max_repairs} cycles`;
  }
  function renderSummary(container,workflow){
   const {el}=FactoryTimeline;
   const box=el('section',null,'workflow-summary');box.append(el('h3','Captured workflow'),el('pre',summaryText(workflow)));
   if(workflow?.state)box.append(el('p',`${workflow.state.phase} · ${workflow.state.reason||''}`,'muted'));
-  if(workflow?.state?.project){const p=workflow.state.project;box.append(el('p',`${p.completed}/${p.tasks} tasks accepted · ${p.mode} · ${p.active_stages.join(', ')||'No active stage'}`,'muted'));}
+  if(workflow?.state?.project){
+   const p=workflow.state.project;
+   if(p.workflow_mode)box.append(el('p',p.workflow_mode+' · '+p.workflow_reason));
+   if(p.playable_status)box.append(el('p','Playable loop · '+p.playable_status));
+   box.append(el('p',p.completed+'/'+p.tasks+' tasks accepted · '+p.mode+' · '+(p.active_stages.join(', ')||'No active stage'),'muted'));
+  }
   box.append(el('p','Planned stages. The timeline below shows recorded runs only.','muted'));container.append(box);
  }
  async function openEditor(context){

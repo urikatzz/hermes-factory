@@ -61,7 +61,14 @@ public static class FactoryScene
             int w = 0, h = 0; importer.GetSourceTextureWidthAndHeight(out w, out h);
             float ppu = o.pixels_per_unit > 0 ? o.pixels_per_unit : (o.size_units != null && o.size_units.Length >= 1 && o.size_units[0] > 0 ? w / o.size_units[0] : 100f);
             importer.textureType = TextureImporterType.Sprite; importer.spriteImportMode = SpriteImportMode.Single; importer.spritePixelsPerUnit = ppu;
-            if (o.pivot != null && o.pivot.Length >= 2) { importer.spriteAlignment = (int)SpriteAlignment.Custom; importer.spritePivot = new Vector2(o.pivot[0], o.pivot[1]); }
+            if (o.pivot != null && o.pivot.Length >= 2)
+            {
+                var settings = new TextureImporterSettings();
+                importer.ReadTextureSettings(settings);
+                settings.spriteAlignment = (int)SpriteAlignment.Custom;
+                settings.spritePivot = new Vector2(o.pivot[0], o.pivot[1]);
+                importer.SetTextureSettings(settings);
+            }
             importer.mipmapEnabled = false; importer.alphaIsTransparency = true; importer.filterMode = FilterMode.Bilinear; importer.textureCompression = TextureImporterCompression.Uncompressed;
             importer.SaveAndReimport();
         }

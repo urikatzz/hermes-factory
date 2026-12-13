@@ -11,6 +11,9 @@ import re
 import time
 
 from .model_policy import ConfigurationError
+from .project_cards import LIGHT_PLAN, PLAYABLE_PLAN, PLAYABLE_VERIFY, PLAYABLE_WRITER
+from .project_flow import capture_workflow, is_delivery, needs_play_test, select_workflow
+from .project_evidence import playable_evidence, ran_play_test
 from .project_cards import (QA_TESTER, INTEGRATION_QA, ART_PLAN, ART_MOCKUP, ROLE_FINDINGS, APPROVED_COMPARISON, APPROVED_REFERENCES, INSPECTION, REFERENCE_AUDIT, VISUAL_TRACE, ARCHITECT, COMPARISON, CONFLICT_CHECK, DIRECTOR, PLAN_CORRECTION, PLAN_CORRECTION_REVIEW, ART_FIT, ART_NO_INTERMEDIATE_REVIEW, ART_SHEETS, ART_SIZING, SOURCE_IS_YOURS, BLOCKED_NEEDS_EVIDENCE, INTEGRATION_SCENE, WEB_INTEGRATION_SCENE, WEB_SCENE_GATE, WEB_VIEWPORTS, VERIFIER_NO_STYLE_JUDGEMENT, NO_VISUAL_JUDGEMENT, OWNED_CHECK, SCENE_GATE, CONTINUES, INSPECT_PATHS, PLAN_BLOCKED, PLAN_FINDING, STYLE_CHANGED, SUPERSEDED, WRITER_GATES,
                             PLAN_REVIEW, REPLAN, RESOLVE, RETRO, SCOPE, SPEC_CONSTRAINTS, TOOL_INCIDENTS, VERIFY, INTEGRATION_GOAL, project_card)
 from .project_decisions import (MAX_STAGE_RETRIES, constraint_view, constraints_of, normalize_decisions, preserved_conflict, record_applied, relevant_constraints,
@@ -301,6 +304,8 @@ class ProjectController:
         if result.valid and isinstance(result.metadata.get('artifacts'), list):
             result.metadata['artifacts'] = dedupe_artifacts(result.metadata['artifacts'])
         reason = None if not result.valid else (self._unsupported_block(conn, kind, profile, result) or self._inspection_problem(conn, project, profile, key, result, context))
+        if result.valid and not reason and kind == 'verify' and task and needs_play_test(project, task):
+            reason = self._playable_problem(project, row, result)
         if not result.valid or reason:
             reason = reason or result.reason
             scan = 'Scan candidates' in reason
@@ -414,6 +419,23 @@ class ProjectController:
             return None
         return ('BLOCKED without a reason. BLOCKED is a last resort after a real attempt: if the next step is yours (add an include entry, derive a size, copy a plan), '
                 'take it and finish; otherwise say what stopped you in metadata.blocked_reason (and metadata.plan_defect if the task itself is wrong).')
+
+    def _playable_problem(self, project, row, result):
+        metadata = result.metadata
+        if metadata['verdict'] != 'PASS' or metadata.get('environment_blocked') or tool_blockers(metadata):
+            return None  # Ordinary failures and environment stops go to the existing gate.
+        try:
+            proof = playable_evidence(metadata['artifacts'], row['task_id'], result.run_id, project['work']['manifest'])
+        except ConfigurationError as exc:
+            return 'Gameplay verification rejected. ' + str(exc) + '. Run fw.py playable and retain its playable.json.'
+        try:
+            events = refs.tool_events('verifier', metadata.get('worker_session_id'), self._hermes_home())
+        except ConfigurationError as exc:
+            raise ProjectBlocked('Cannot check the gameplay verifier session. ' + str(exc)) from exc
+        if not ran_play_test(events, proof['receipt']):
+            return 'The verifier session has no successful terminal run of fw.py playable matching playable.json. Rerun it on this snapshot.'
+        project['work']['playable'] = proof
+        return None
 
     def _inspection_problem(self, conn, project, profile, key, result, context):
         """A stage that decides or judges visuals must prove it opened each approved reference image. None when satisfied or not required.
@@ -579,7 +601,9 @@ class ProjectController:
     def _panel(task, work, qa=False):
         """Reviewers for this cycle. Final integration always gets the complete panel on the delivered manifest.
         `qa`: the run opted in (QA_TESTER: yes) and the project is a Unity game, so the QA tester plays the integrated game."""
-        integration = task['id'] == 'integration'
+        integration = is_delivery(task, work)
+        if not integration and work.get('review_at_integration'):
+            return []
         profiles = review_profiles(task['needs'])
         if integration and qa:
             profiles.append('qa-tester')
@@ -620,7 +644,7 @@ class ProjectController:
         row, result = node
         try:
             document = retained_json(result.metadata['artifacts'], 'project-plan.json')
-            tasks = validate_plan(document, project['scope'])
+            tasks = validate_plan(document, project['scope'], playable_first=project.get('workflow', {}).get('playable_first', False))
             constraints = validate_plan_constraints(document.get('constraints'))
         except ConfigurationError as exc:
             return self._correction_failed(conn, root, project, correction, key, 'Corrected plan failed structural validation: ' + str(exc))
@@ -720,6 +744,7 @@ class ProjectController:
                 if definition.task_type == task_type and not scope[domain]:
                     raise ConfigurationError('Scope contradicts the submitted asset task type')
             project.update(scope=scope, scope_task=row['task_id'], planners=planning_profiles(scope), mode='planning')
+            project['workflow'] = capture_workflow(context, result.metadata, definition.task_type)
             project['plans'].append(plan_evidence('factory-orchestrator', row['task_id'], result.metadata))
             return True
         if mode == 'planning':
@@ -744,8 +769,11 @@ class ProjectController:
                     self._state.event(conn, root['root_id'], 'project_awaiting_human', project['awaiting'])
                 return False
             gen, replan = project.get('gen', 0), project.get('replan')
+            light_plan = project.get('workflow', {}).get('light_candidate') and not replan
+            playable_first = project.get('workflow', {}).get('playable_first', False)
             node = self._node(conn, root, definition, context, project, 'project-architect', 'prepare', 'architect',
-                              ARCHITECT + ('\n' + REPLAN if replan else ''),
+                              ARCHITECT + ('\n' + LIGHT_PLAN if light_plan else '') + ('\n' + PLAYABLE_PLAN if playable_first else '')
+                              + ('\n' + REPLAN if replan else ''),
                               [*self._inputs(project), *(replan or {}).get('inputs', [])], cycle=gen)
             if not node:
                 return False
@@ -766,7 +794,7 @@ class ProjectController:
                 plan_document = retained_json(result.metadata['artifacts'], 'project-plan.json')
                 errors, tasks, plan_constraints, kept_stale = [], None, None, []
                 try:
-                    tasks = validate_plan(plan_document, project['scope'])
+                    tasks = validate_plan(plan_document, project['scope'], playable_first=playable_first)
                     plan_constraints = validate_plan_constraints(plan_document.get('constraints'))
                 except ConfigurationError as exc:
                     errors.append(str(exc))
@@ -799,6 +827,9 @@ class ProjectController:
                 project.setdefault('orchestration_log', []).append(dict(kind='passed_task_kept', tasks=kept_stale, generation=gen, at=int(time.time())))
             project['plans'] = [p for p in project['plans'] if p['profile'] != 'architect'] + [evidence]
             project.update(tasks=tasks, plan_constraints=plan_constraints, mode='plan_review' if PLAN_REVIEW_ENABLED else 'tasks')
+            select_workflow(project, tasks, context)
+            if project.get('workflow'):
+                self._state.event(conn, root['root_id'], 'project_workflow_selected', project['workflow'])
             self._state.event(conn, root['root_id'], 'project_plan_captured', dict(tasks=tasks, plans=project['plans'], generation=gen))
             if not PLAN_REVIEW_ENABLED:
                 project.pop('replan', None)
@@ -876,6 +907,12 @@ class ProjectController:
                 raise ConfigurationError('Task dependencies have not passed their complete Factory cycles')
             project['work'] = dict(step='writing', cycle=0, blocking=[], writer_inputs=[*self._inputs(project),
                 *[t['evidence_task'] for t in project['completed'] if t['id'] in task['dependencies']]], repairs=[])
+            workflow = project.get('workflow', {})
+            if workflow.get('mode') == 'light' and task['id'] != 'integration':
+                if workflow['single_delivery']:
+                    project['work']['single_delivery'] = True
+                else:
+                    project['work']['review_at_integration'] = True
             project['active_task'] = task['id']
         return self._work(conn, root, definition, context, project, task)
 
@@ -904,9 +941,13 @@ class ProjectController:
             instructions += 'Read every inherited plan and the TASK. Decide how to deliver it and how to show it works. Use the relevant production skill for assets. '
             instructions += 'Integrate required art and audio outputs; run applicable checks and rebuild the cumulative project manifest.'
             instructions += (' This is the final integration: build the manifest with `fw.py manifest PROJECT_DIR --final`, so every path on the include list must exist.'
-                             if task['id'] == 'integration' else
+                             if is_delivery(task, work) else
                              ' Build the manifest with `fw.py manifest PROJECT_DIR`: an include path that a later task will create (and no earlier manifest delivered) is deferred, not an error; '
                              'a path an earlier manifest delivered must still exist.')
+            if work.get('single_delivery'):
+                instructions += '\n' + INTEGRATION_GOAL + ' Deliver the whole request in this task. There is no later assembly step.'
+            if needs_play_test(project, task) and profile in ('developer', 'fixer'):
+                instructions += '\n' + PLAYABLE_WRITER
             instructions += ('\nIf a test, build or gate fails, including tests you just wrote, diagnose it and fix the test or the code, '
                              'then re-run, repeating until every gate you can run passes. A failure you can fix is never a reason for '
                              'VERDICT=BLOCKED; use BLOCKED only for a missing tool or capability you cannot provide. '
@@ -957,6 +998,7 @@ class ProjectController:
             self._audit_start_check(conn, root, project, work, row, result, audited, repair)
             self._check_scene_repair(project, result, scene_repair, owned_paths(blocking))
             work.update(writer_key=key, writer_task=row['task_id'], manifest=result.metadata['manifest_sha12'])
+            work.pop('playable', None)
             if repair:
                 work['repairs'].pop(0)
                 work['writer_inputs'].append(row['task_id'])
@@ -972,7 +1014,7 @@ class ProjectController:
         # Verification is a prerequisite, not a parallel member of the review panel.
         node = self._node(conn, root, definition, context, project, prefix + '-verify', 'verify', 'verifier',
                           VERIFY + '\n' + VERIFIER_NO_STYLE_JUDGEMENT + '\n' + WRITER_GATES + '\n' + TOOL_INCIDENTS + '\n' + SPEC_CONSTRAINTS + '\n' + PLAN_FINDING + self._style_note(conn, project)
-                          + self._web_viewports(context),
+                          + self._web_viewports(context) + ('\n' + PLAYABLE_VERIFY if needs_play_test(project, task) else ''),
                           inputs, task=task, cycle=cycle)
         if not node:
             return False
@@ -1132,13 +1174,20 @@ class ProjectController:
             verifier = next(r for r in readers if r.kind == 'verify')
             project['completed'].append(dict(id=task['id'], evidence_task=next(r['task_id'] for r in rows if r['kind'] == 'verify'),
                                              writer_task=work['writer_task'], manifest=work['manifest'], style_changed=bool(work.get('style_changed')), at=int(time.time())))
-            if task['id'] == 'integration':
+            if needs_play_test(project, task):
+                project['completed'][-1]['playable'] = work['playable']
+                self._state.event(conn, root['root_id'], 'project_playable_verified', project['completed'][-1])
+            if is_delivery(task, work):
                 project['delivery'] = dict(outcome='LOCAL_DELIVERED', manifest_sha12=work['manifest'],
                     verification=dict(verdict=verifier.metadata['verdict'], release_audit=verifier.metadata.get('release_audit'), findings=verifier.metadata.get('findings', []),
                                       **({'checks': verifier.metadata['verification']} if verifier.metadata.get('verification') else {})),
                     snapshot=verifier.metadata.get('snapshot'),
                     snapshot_attached=verifier.metadata['snapshot_attached'], publish_commands=verifier.metadata['publish_commands'],
                     tasks=project['completed'], execution_version=2)
+                if project.get('workflow'):
+                    project['delivery']['workflow'] = project['workflow']
+                if work.get('playable'):
+                    project['delivery']['verification']['playable'] = work['playable']
                 self._terminal(conn, root, project, 'delivered', 'All tasks and final integration passed')
             else:
                 del project['work']
@@ -1163,7 +1212,7 @@ class ProjectController:
                 # blamed the last stage (snake integration, 2026-12-08: a code reviewer wrote "harness", and the art review ran again for it).
                 project.setdefault('orchestration_log', []).append(dict(kind='repair_domains_ignored', task=task['id'], cycle=work['cycle'],
                                                                        domains=sorted({d for d in declared if d not in domains}), at=int(time.time())))
-            integration = task['id'] == 'integration'
+            integration = is_delivery(task, work)
             # A finding about an asset file goes to the agent that produces that kind of asset, when the project has one.
             producers = {t['owner'] for t in project['tasks']} & {'artist', 'sound-designer'}
             # A repair that would change a path the approved plan or the human froze is a decision, not a task to dispatch.
@@ -1179,7 +1228,7 @@ class ProjectController:
             if not set(profiles) <= allowed:
                 raise ConfigurationError('Repair expands the captured project scope')
             panel = None
-            if not integration:
+            if not integration and not work.get('review_at_integration'):
                 # Re-review only what the repair touches. Reviews that never ran stay owed.
                 full = self._panel(task, {})
                 owed = [] if reviewed else work.get('panel') if work.get('reviewed') else None
@@ -1187,9 +1236,10 @@ class ProjectController:
                     wanted = {*owed, *rereview_profiles(full, decision.blocking, profiles)}
                     panel = [p for p in full if p in wanted] or None
                 work['reviewed'] = bool(reviewed or work.get('reviewed'))
-            record.update(repairs=list(profiles), rereview=panel or 'all')
+            rereview = 'integration' if work.get('review_at_integration') else panel or 'all'
+            record.update(repairs=list(profiles), rereview=rereview)
             self._state.event(conn, root['root_id'], 'project_repair_routed', dict(task=task['id'], cycle=work['cycle'],
-                              repairs=list(profiles), rereview=panel or 'all'))
+                              repairs=list(profiles), rereview=rereview))
             work.update(panel=panel)
             work.pop('attribution', None)
             origin = repair_origin(decision.blocking)

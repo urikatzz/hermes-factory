@@ -5,10 +5,15 @@ description: How the architect (and directors) write the task graph in project-p
 
 # Writing good tasks
 
-The engine only checks that project-plan.json is well formed: valid ids, owners, dependencies, no cycles, asset producers before the code that integrates them. It does not check length, coverage or wording. A plan that follows the shape but is vague will pass and then fail in implementation, so write each task as if a stranger will build it with only your text.
+The engine validates the task graph, including asset dependencies and the playable milestone when required. Write each task so someone can build it from your text and the inherited plans.
+
+## Planning for the selected workflow
+- Read `PROJECT_CONTEXT.workflow`. When `light_candidate` is true, aim for one to three normal-risk tasks. Group a feature with the setup, tests and notes it needs. Keep a straightforward change in one developer task covering the full scope. Use more tasks or mark high risk whenever needed and the controller will select full review.
+- When `playable_first` is true, list a developer task with id `first-playable` first. Give it no dependencies and set its art and audio needs to false. Specify the actual player action, state change, consequence, restart or repeat behavior, and a reproducible smoke test in the target runtime. Keep the approved visual direction for everything visible.
+- Every later task must depend directly or transitively on `first-playable`, including artist and sound-designer work. Keep the loop playable while adding content. A replan keeps this milestone and all work that already passed.
 
 ## One task = one outcome
-- One owner (developer, artist or sound-designer) and one observable result. If you wrote "and" between two outcomes, split it.
+- Give each task one owner (developer, artist or sound-designer) and one observable result. The input, response, outcome and restart of a playable loop form one result.
 - Aim for work a single agent finishes in one cycle. Up to 40 tasks is fine; one 3-hour task is not.
 - Titles are short (under 120 characters) and say the outcome, not the activity: "Player jumps 3 tiles with variable height", not "Work on movement".
 
@@ -25,7 +30,7 @@ The engine only checks that project-plan.json is well formed: valid ids, owners,
 - Do not demand exact pixel dimensions unless the reference or a downstream requirement really needs them. An unspecified pixel size is an implementation decision for the artist, inside the asset class's range, not a gap for you to fill with an invented number and not a new mandatory field.
 
 ## Dependencies and ownership
-- Asset tasks come first. A code task that uses an asset lists the artist or sound-designer task in dependencies.
+- Schedule asset production before any code that integrates its output. A playable milestone precedes both.
 - Declare only real dependencies. Needless chains stop tasks running in parallel.
 - Set needs.art/audio/ui/ux only for domains the task really touches and the captured scope allows.
 - Mark risk high only for security-sensitive, concurrency, data-migration or cross-cutting work.

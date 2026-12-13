@@ -19,11 +19,16 @@ import time
 SELECTION = dict(provider='openrouter', model='anthropic/claude-opus-5.5', effort='low', source='probe', root_id='t_probe', revision=1)
 
 
-def run_child(source, selection, python=None):
+def run_child(source, selection, python=None, *, home=None):
     """One probe case in a fresh process with Hermes importable from `source`: {model, provider, reasoning} or {refused: reason}."""
     source = Path(source).expanduser().resolve()
     python = python or os.environ.get('HERMES_PYTHON') or next((str(c) for c in (source / 'venv/bin/python', Path.home() / '.hermes/hermes-agent/venv/bin/python') if c.exists()), sys.executable)
     env = dict(os.environ, PYTHONPATH=str(source) + os.pathsep + os.environ.get('PYTHONPATH', ''))
+    if home is not None:
+        # A candidate can bootstrap its own dependencies. Keep its launch state in the disposable home.
+        env['HOME'] = str(home)
+        for key in ('HERMES_HOME', 'HERMES_RUNTIME_DIR', 'HERMES_KANBAN_HOME', 'HERMES_KANBAN_DB'):
+            env.pop(key, None)
     done = subprocess.run([python, str(Path(__file__).resolve()), '--child', json.dumps(selection)], capture_output=True, text=True, env=env, timeout=180, cwd=tempfile.gettempdir())
     lines = [line for line in done.stdout.splitlines() if line.startswith('{')]
     if not lines:
@@ -31,11 +36,11 @@ def run_child(source, selection, python=None):
     return json.loads(lines[-1])
 
 
-def probe(source, python=None):
+def probe(source, python=None, *, home=None):
     """Three cases; `ok` is True only when the captured selection is applied, an absent one leaves the profile default, and a malformed one is refused."""
-    with_selection = run_child(source, SELECTION, python)
-    without = run_child(source, {}, python)
-    malformed = run_child(source, {'provider': 'openrouter'}, python)
+    with_selection = run_child(source, SELECTION, python, home=home)
+    without = run_child(source, {}, python, home=home)
+    malformed = run_child(source, {'provider': 'openrouter'}, python, home=home)
     applied = (with_selection.get('model'), with_selection.get('provider')) == (SELECTION['model'], SELECTION['provider']) and 'low' in str(with_selection.get('reasoning'))
     untouched = not without.get('error') and not without.get('refused') and without.get('model') in ('', None)
     refused = bool(malformed.get('refused'))

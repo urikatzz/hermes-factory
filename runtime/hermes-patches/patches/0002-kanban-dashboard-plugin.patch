@@ -22821,13 +22821,13 @@ index 6c182c5169b..a04b4c6defd 100644
    padding: 0 0.25rem;
    gap: 0.5rem;
 diff --git a/plugins/kanban/dashboard/plugin_api.py b/plugins/kanban/dashboard/plugin_api.py
-index a572f7c06c6..9e436ddae29 100644
+index 6d05fcad263..cb13468b888 100644
 --- a/plugins/kanban/dashboard/plugin_api.py
 +++ b/plugins/kanban/dashboard/plugin_api.py
 @@ -175,6 +175,30 @@ BOARD_COLUMNS: list[str] = list(kanban_workflow.DEFAULT_WORKFLOW.keys())
- 
+
  _CARD_SUMMARY_PREVIEW_CHARS = 200
- 
+
 +AWAITING_APPROVAL_COLUMN = "awaiting_approval"
 +
 +
@@ -22852,10 +22852,10 @@ index a572f7c06c6..9e436ddae29 100644
 +        return set()
 +    return ids
 +
- 
+
  def _task_dict(task: kanban_db.Task, *, latest_summary: Optional[str] = None,
                 current_run_started_at: Optional[int] = None) -> dict[str, Any]:
-@@ -312,7 +336,14 @@ def get_board(
+@@ -316,7 +340,14 @@ def get_board(
              p["done"] += row["cstatus"] == "done"
          diagnostics_per_task = _compute_task_diagnostics(conn, task_ids=None)
          latest_event_id = conn.execute("SELECT COALESCE(MAX(id), 0) AS m FROM task_events").fetchone()["m"]
@@ -22871,7 +22871,7 @@ index a572f7c06c6..9e436ddae29 100644
          if include_archived:
              columns["archived"] = []
          # One window-function query for latest summaries (avoids N+1); cards get a
-@@ -329,7 +360,11 @@ def get_board(
+@@ -333,7 +364,11 @@ def get_board(
              d["comment_count"] = comment_counts.get(t.id, 0)
              d["progress"] = progress.get(t.id)  # None when the task has no children
              _attach_diagnostics(d, diagnostics_per_task.get(t.id))
@@ -22881,10 +22881,10 @@ index a572f7c06c6..9e436ddae29 100644
 +                columns[AWAITING_APPROVAL_COLUMN].append(d)
 +            else:
 +                columns[t.status if t.status in columns and t.status != AWAITING_APPROVAL_COLUMN else "todo"].append(d)
- 
+
          # Queue lanes keep the list_tasks dispatch order; the done column is
          # history, so order it newest-completed-first. Two stable sorts compose
-@@ -669,6 +704,8 @@ def _patch_title_body(conn, task_id: str, payload: UpdateTaskBody, board: Option
+@@ -673,6 +708,8 @@ def _patch_title_body(conn, task_id: str, payload: UpdateTaskBody, board: Option
      """PATCH title/body phase: one UPDATE + ``edited`` event, then the post-commit observer
      (field names only — values never leave the DB via this payload)."""
      with kanban_db.write_txn(conn):
@@ -22893,7 +22893,7 @@ index a572f7c06c6..9e436ddae29 100644
          sets, vals = [], []
          if payload.title is not None:
              if not payload.title.strip():
-@@ -744,6 +781,8 @@ def _set_status_direct(conn: sqlite3.Connection, task_id: str, new_status: str)
+@@ -748,6 +785,8 @@ def _set_status_direct(conn: sqlite3.Connection, task_id: str, new_status: str)
      terminations: list[tuple[Optional[int], Optional[str], Optional[int]]] = []
      effective_status = new_status
      with kanban_db.write_txn(conn):
@@ -22902,10 +22902,10 @@ index a572f7c06c6..9e436ddae29 100644
          prev = conn.execute(
              "SELECT status, current_run_id, worker_pid, claim_lock, worker_started_at FROM tasks WHERE id = ?",
              (task_id,)).fetchone()
-@@ -1376,6 +1415,23 @@ def _board_counts(slug: str) -> dict[str, int]:
+@@ -1381,6 +1420,23 @@ def _board_counts(slug: str) -> dict[str, int]:
          return {}
- 
- 
+
+
 +def _board_awaiting(slug: str) -> int:
 +    """How many blocked cards on a board wait for a human decision; ``0`` on a missing board or one without factory tables.
 +
@@ -22926,7 +22926,7 @@ index a572f7c06c6..9e436ddae29 100644
  def _default_workspace_kind(board: dict[str, Any]) -> str:
      """Recommend a non-destructive task workspace from board metadata."""
      workdir = str(board.get("default_workdir") or "").strip()
-@@ -1418,6 +1474,7 @@ def list_boards(include_archived: bool = Query(False)):
+@@ -1423,6 +1479,7 @@ def list_boards(include_archived: bool = Query(False)):
          # Live cards only — archived tasks are hidden from every default board view,
          # so counting them in the switcher badge would visibly disagree.
          b["total"] = sum(n for status, n in b["counts"].items() if status != "archived")

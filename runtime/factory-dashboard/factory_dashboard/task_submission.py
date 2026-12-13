@@ -11,7 +11,12 @@ class TaskSubmissionService:
 
     def _validate(self,payload):
         keys={'submission_id','defaults_revision','title','project','type','prompt'}
-        if not keys <= set(payload) or set(payload) - keys - {'acceptance','workflow_id','workflow_revision','workflow_defaults_revision'}:raise ConfigurationError('Invalid submission fields')
+        optional = {'acceptance','workflow_id','workflow_revision','workflow_defaults_revision','workflow_mode','playable_first'}
+        if not keys <= set(payload) or set(payload) - keys - optional:raise ConfigurationError('Invalid submission fields')
+        if payload.get('workflow_mode', 'auto') not in ('auto', 'light', 'full'):
+            raise ConfigurationError('Workflow mode must be auto, light or full')
+        if type(payload.get('playable_first', False)) is not bool:
+            raise ConfigurationError('Playable first must be a boolean')
         if isinstance(payload.get('acceptance'),str) and payload['acceptance'].strip():
             payload['prompt']=payload['prompt'].rstrip()+'\n\n'+payload['acceptance'].strip()   # an older form's separate field is part of the request
         payload.pop('acceptance',None)

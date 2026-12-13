@@ -580,7 +580,13 @@ def tool_events(profile, session_id, home):
                 continue
         elif role == 'tool':
             name, arguments = calls.get(call_id, (tool_name or '', ''))
-            events.append(dict(name=name or tool_name or '', arguments=_plain(arguments), output=_plain(content or '')))
+            event = dict(name=name or tool_name or '', arguments=_plain(arguments), output=_plain(content or ''))
+            if event['name'] == 'terminal':
+                try:
+                    event['exit_code'] = json.loads(content).get('exit_code')
+                except (ValueError, TypeError, AttributeError):
+                    event['exit_code'] = None
+            events.append(event)
     return events
 
 

@@ -87,7 +87,11 @@ for r in roots:
 slots = cfg["max_roots"] - len(roots)
 
 for t in tickets:
-    f = parse_ticket(t.get("body"))
+    try:
+        f = parse_ticket(t.get("body"))
+    except ValueError as exc:
+        block_ticket(t, str(exc))
+        continue
     if re.search(r"<[a-z][a-z ]*>", (f.get("REQUEST", "") + t["title"]).lower()) and not f.get("REQUEST", "").strip().count(" ") > 12:
         block_ticket(t, "ticket still contains placeholder text like <task> or <details>; re-file it with real content")
         continue
@@ -108,6 +112,9 @@ for t in tickets:
     title = t["title"][len(cfg["ticket_prefix"]):].strip() or "untitled"
     slug = f.get("SLUG") or slugify(title)
     hdr = ["FACTORY_ROOT v2", "DELIVERY: local", "TYPE: " + (f.get("TYPE") or "feature"), "REVIEWERS: " + cfg.get("reviewers", "claude")]
+    for option in ("WORKFLOW_MODE", "PLAYABLE_FIRST"):
+        if option in f:
+            hdr.append(option + ": " + f[option])
     if kind == "new":
         hdr += ["PROJECT_MODE: new", "PROJECT_DIR: " + (f.get("NEW_DIR") or "auto"), "ISOLATION: dir"]
     else:

@@ -6,6 +6,7 @@ hook names, and the kanban dashboard plugin). Hermes updates reset its source tr
 them. They are kept here, version controlled, as plain git patches against upstream, with a manifest of the files they produce.
 
     hermes_patches.py status [--json]      exit 0 all applied, 1 something missing but appliable, 2 a patch conflicts
+    hermes_patches.py preflight [REV]      test a locally available commit (default HEAD) in a disposable clone before updating
     hermes_patches.py apply [--dry-run]    apply every missing patch that applies cleanly; never partially, never over a conflict
     hermes_patches.py export --tree PATH   rewrite patches and manifest from a tree that is upstream plus the patches (after resolving
                                            a conflict in a scratch `git worktree`), see README.md
@@ -22,6 +23,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 
 HERE = Path(__file__).resolve().parent
@@ -46,16 +48,24 @@ def sha256(path):
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 
 
+def retained_helpers(source, patch):
+    """An upstream reset replaces tracked files but can leave Factory's added modules in place."""
+    return ['--exclude=' + f['path'] for f in patch['files']
+            if f['new'] and (path := source / f['path']).is_file() and not path.is_symlink() and sha256(path) == f['sha256']]
+
+
 def patch_state(source, patch):
     """One patch against one tree: applied (files match the manifest, or the reverse patch applies despite upstream drift),
     missing (the forward patch applies cleanly) or conflict (neither)."""
     text = (PATCHES / (patch['id'] + '.patch')).read_text()
     files = patch['files']
+    if any((source / f['path']).is_symlink() for f in files):
+        return CONFLICT, 'a patched path is a symbolic link'
     if all((source / f['path']).is_file() and sha256(source / f['path']) == f['sha256'] for f in files):
         return APPLIED, 'files match the manifest'
     if git(source, 'apply', '--reverse', '--check', '-', stdin=text).returncode == 0:
         return APPLIED, 'patch is present; the files differ from the manifest only by changes around it'
-    check = git(source, 'apply', '--check', '-', stdin=text)
+    check = git(source, 'apply', '--check', *retained_helpers(source, patch), '-', stdin=text)
     if check.returncode == 0:
         return MISSING, 'absent, applies cleanly'
     return CONFLICT, (check.stderr.strip() or 'does not apply')[:400]
@@ -105,41 +115,86 @@ def cmd_apply(args):
     if not todo:
         print('Nothing to apply: every patch is present.')
         return 0
-    backup = Path.home() / '.hermes' / 'backups' / ('hermes-patches-' + time.strftime('%Y%m%dT%H%M%S'))
     for patch in todo:
         print(('would apply ' if args.dry_run else 'applying ') + patch['id'])
     if args.dry_run:
         return 0
-    for patch in todo:
-        for f in patch['files']:
-            path = source / f['path']
-            if path.is_file():
-                target = backup / f['path']
-                target.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(path, target)
+    backup = Path.home() / '.hermes' / 'backups' / ('hermes-patches-' + time.strftime('%Y%m%dT%H%M%S'))
+    return apply_patches(source, manifest, todo, backup)
+
+
+def apply_patches(source, manifest, todo, backup):
+    if backup:
+        for patch in todo:
+            for f in patch['files']:
+                path = source / f['path']
+                if path.is_file():
+                    target = backup / f['path']
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(path, target)
     done = []
 
     def roll_back(reason):
-        for earlier in reversed(done):
-            git(source, 'apply', '--reverse', '-', stdin=(PATCHES / (earlier['id'] + '.patch')).read_text())
+        for earlier, excluded in reversed(done):
+            result = git(source, 'apply', '--reverse', *excluded, '-', stdin=(PATCHES / (earlier['id'] + '.patch')).read_text())
+            if result.returncode:
+                print(f"{reason}. Rollback failed for {earlier['id']}. Backups: {backup}. {result.stderr[:300]}", file=sys.stderr)
+                return 2
         print(reason + '; rolled back ' + str(len(done)) + ' patch(es), the tree is as it was.', file=sys.stderr)
         return 2
 
     for patch in todo:
         text = (PATCHES / (patch['id'] + '.patch')).read_text()
-        result = git(source, 'apply', '-', stdin=text)
+        excluded = retained_helpers(source, patch)
+        result = git(source, 'apply', *excluded, '-', stdin=text)
         if result.returncode:
             return roll_back('git apply failed for ' + patch['id'] + ': ' + result.stderr.strip())
-        done.append(patch)
+        done.append((patch, excluded))
         try:
             for rel in python_files(patch):
                 compile((source / rel).read_text(), rel, 'exec')  # syntax only; writes no bytecode into the Hermes tree
         except SyntaxError as exc:
             return roll_back(patch['id'] + ' left a file that does not compile (' + str(exc) + ')')
     after = status(source, manifest)
-    note = ('Backed up replaced files to ' + str(backup) + '. ') if backup.exists() else ''
-    print(note + 'Applied: ' + ', '.join(p['id'] for p in todo) + '. Restart the Hermes gateway to load them.')
-    return 0 if after['ok'] else 2
+    if not after['ok']:
+        return roll_back('The applied patch set did not pass verification')
+    if backup:
+        note = ('Backed up replaced files to ' + str(backup) + '. ') if backup.exists() else ''
+        print(note + 'Applied: ' + ', '.join(p['id'] for p in todo) + '. Restart the Hermes gateway to load them.')
+    return 0
+
+
+def cmd_preflight(args):
+    """Check a candidate commit without switching branches or modifying the installed files."""
+    import probe_owner_model
+    source = source_dir(args.source).resolve()
+    revision = git(source, 'rev-parse', '--verify', '--end-of-options', args.revision + '^{commit}')
+    if revision.returncode:
+        print('Unknown local Hermes revision ' + args.revision, file=sys.stderr)
+        return 2
+    head = revision.stdout.strip()
+    with tempfile.TemporaryDirectory(prefix='factory-hermes-') as temp:
+        tree = Path(temp) / 'candidate'
+        result = git(source, 'clone', '--quiet', '--shared', '--no-checkout', '--', str(source), str(tree))
+        if not result.returncode:
+            result = git(tree, 'checkout', '--quiet', '--detach', head)
+        if result.returncode:
+            print(result.stderr.strip(), file=sys.stderr)
+            return 2
+        manifest = load_manifest()
+        report = status(tree, manifest)
+        if report['conflicts']:
+            print('Incompatible Hermes ' + head[:12] + '. Conflicts in ' + ', '.join(report['conflicts']), file=sys.stderr)
+            return 2
+        todo = [p for p in manifest['patches'] if p['id'] in report['missing']]
+        if apply_patches(tree, manifest, todo, backup=None):
+            return 2
+        result = probe_owner_model.probe(tree, home=tree.parent)
+        if not result['ok']:
+            print('Worker-model probe failed. ' + result['detail'], file=sys.stderr)
+            return 2
+    print('Hermes ' + head[:12] + ' passed patch and worker-model checks in a disposable clone.')
+    return 0
 
 
 def files_of(patch_text):
@@ -158,13 +213,14 @@ def cmd_export(args):
     for patch in manifest['patches']:
         for spec in patch['pathspecs']:
             git(tree, 'add', '-N', '--', spec)  # make new files visible to diff
-        diff = git(tree, 'diff', '--binary', '--no-color', 'HEAD', '--', *patch['pathspecs'])
+        diff = git(tree, '-c', 'diff.suppressBlankEmpty=true', 'diff', '--binary', '--no-color', 'HEAD', '--', *patch['pathspecs'])
         if diff.returncode or not diff.stdout.strip():
             print('No changes under ' + ', '.join(patch['pathspecs']) + ' for ' + patch['id'], file=sys.stderr)
             return 2
         (PATCHES / (patch['id'] + '.patch')).write_text(diff.stdout)
         patch['files'] = [dict(path=path, new=new, sha256=sha256(tree / path)) for path, new in files_of(diff.stdout)]
-    manifest['verified_with'] = sorted({*manifest.get('verified_with', []), head})
+    # A new patch may rely on code that did not exist on previously verified revisions.
+    manifest['verified_with'] = [head]
     MANIFEST.write_text(json.dumps(manifest, indent=1) + '\n')
     print('Exported ' + str(len(manifest['patches'])) + ' patches against upstream ' + head[:12])
     return 0
@@ -175,6 +231,7 @@ def main(argv=None):
     parser.add_argument('--source', help='Hermes source tree (default $HERMES_SOURCE or ~/.hermes/hermes-agent)')
     sub = parser.add_subparsers(dest='command', required=True)
     s = sub.add_parser('status'); s.add_argument('--json', action='store_true'); s.set_defaults(run=cmd_status)
+    p = sub.add_parser('preflight'); p.add_argument('revision', nargs='?', default='HEAD'); p.set_defaults(run=cmd_preflight)
     a = sub.add_parser('apply'); a.add_argument('--dry-run', action='store_true'); a.set_defaults(run=cmd_apply)
     e = sub.add_parser('export'); e.add_argument('--tree', required=True); e.set_defaults(run=cmd_export)
     args = parser.parse_args(argv)

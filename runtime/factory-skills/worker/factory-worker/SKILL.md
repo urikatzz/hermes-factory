@@ -9,12 +9,19 @@ When your card includes PROJECT_WORKFLOW_VERSION 2, its captured stage instructi
 The controller owns all stage creation, dependencies and gates. Never create, reassign or complete another stage.
 Preparation is read-only against PROJECT_DIR; write retained plans/reports only in your assigned scratch workspace.
 In a managed scope stage, factory-orchestrator inspects read-only and retains PLAN.md plus project_scope metadata.
+Keep `project_scope` to the four domain booleans. Set `metadata.workflow_size` separately to `small` for straightforward work that fits one to three normal-risk tasks, or `standard` for larger, uncertain or sensitive work.
+Set `metadata.playable_first` to true for a new game, playable prototype or new core loop, including in an existing repository. Use false for routine fixes, utilities and standalone assets.
+Light workflows verify each task independently and review the combined result. When a card requires `--final`, deliver the entire request and check every planned path in that cycle.
 For factory-retro retain RETRO.md instead of PLAN.md. For a small task, the TASK (title and description) says what this cycle delivers;
 read inherited director and architecture plans, preserve completed task outputs, and keep the cumulative manifest.
 The architect receives director plans before producing PLAN.md and project-plan.json; it never implements.
 If a project lacks a required art/audio bible, directors plan a style-bible creation task before asset work; they do not
 require an already-existing game. Preserve any existing approved bible unless the captured task explicitly changes it.
 Verifier must explicitly pass before reviewers are created. Any repaired implementation starts with verification again.
+When a card requires gameplay verification, the developer supplies a runnable loop and a repeatable smoke test. The verifier inspects the test and independently runs it on the target runtime in scratch.
+Run `python3 "${HERMES_SKILL_DIR}/scripts/fw.py" playable ABSOLUTE_SRC_DIR -- COMMAND [ARGS]` directly in the terminal. Use the `src_dir` from the snapshot. For example, the command after `--` could be `node tests/play.js`.
+The smoke test launches the actual game, exercises player controls, checks the response, reaches an outcome, and restarts or repeats. It exits nonzero on failure. Its last line must be a JSON object with observed strings for `input`, `before`, `after`, `outcome` and `restart`.
+Attach the helper's `playable.json` for a PASS. The controller checks the manifest, task, run and matching successful terminal output. Run it again on every repair and at final integration. Report broken play as FAIL and an unavailable runtime as an environment gap.
 For perceptual review, obey the card's retained comparison.json contract. Final art review requires actual in-engine
 rendering. Missing perception is unavailable evidence, not a NIT, a waiver or an approval.
 Asset mismatch findings route to artist/sound-designer, code findings to fixer. Never redefine director intent to pass.

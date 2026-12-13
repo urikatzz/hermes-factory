@@ -29,15 +29,27 @@ class SnapshotService:
                 'mode': 'Settings are frozen per task. Defaults apply only to new tasks.' if data['activation']['enabled']
                 else 'Read-only preview · snapshot enforcement is not yet active'}
 
+    def _attach_history(self, parents):
+        """Read captured evidence as recorded, including retired profiles. Dispatch still validates every snapshot."""
+        roots = {root['id']: root for root in parents}
+        with self._store._connect() as conn:
+            rows = conn.execute("""SELECT t.task_id, s.document FROM factory_tasks t
+                                   JOIN factory_snapshots s ON s.id=t.snapshot_id
+                                   WHERE t.board=? AND t.kind='root'""", (self._board,))
+            for task_id, document in rows:
+                if task_id not in roots:
+                    continue
+                root = roots[task_id]
+                snapshot = json.loads(document)
+                root['requested_settings'] = dict(snapshot_id=snapshot['id'], origin=snapshot['origin'],
+                    captured_at=snapshot['created_at'], revision=snapshot['defaults_revision'], roles=snapshot['roles'])
+                if snapshot.get('workflow'):
+                    root['workflow'] = dict(legacy=False, definition=snapshot['workflow'])
+
     def report(self):
         report = self._reports.report()
         report['configuration'] = self.configuration()
-        for root in report['parents']:
-            snapshot = self._store.snapshot_for_task(self._board, root['id'])
-            if snapshot:
-                root['requested_settings'] = {'snapshot_id': snapshot.id, 'origin': snapshot.origin,
-                    'captured_at': snapshot.created_at, 'revision': snapshot.defaults_revision,
-                    'roles': {k: asdict(v) for k, v in snapshot.roles.items()}}
+        self._attach_history(report['parents'])
         report['submissions'] = []
         for row in self._store.list_submissions(self._board):
             payload = json.loads(row['payload'])

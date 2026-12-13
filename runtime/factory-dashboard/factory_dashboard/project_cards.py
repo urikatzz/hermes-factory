@@ -4,6 +4,10 @@ from .workflow_cards import build_stage_card
 
 SCOPE = '''Read the request and inspect the project without modifying it. Retain PLAN.md: what the user wants, in your own words, and what you found in the project.
 Set metadata.project_scope to exactly {"art":boolean,"audio":boolean,"ui":boolean,"ux":boolean}.
+Separately set metadata.workflow_size to "small" for a straightforward change or compact project that can be delivered in 1 to 3 normal-risk tasks.
+Use "standard" for larger, sensitive, cross-cutting or uncertain work. Keep the four project_scope fields independent of size.
+Set metadata.playable_first to true when the request creates a game, game prototype or a new core gameplay loop, including in an existing repository.
+Use false for ordinary edits to an existing game, isolated asset work, tools and non-game apps. Classify by the intended deliverable in any language.
 Art/audio mean creation, modification or integration of those assets. UI/UX mean affected user-facing surfaces or journeys.
 Choose from evidence; do not infer false merely because the request omitted an existing integration.
 You only inspect the request and set the scope. Art plans, mockups, image inspection, asset production and approval gates belong to later stages with their own tools:
@@ -14,14 +18,36 @@ Your chat-mode rule 'kanban and skills only' does not apply to a managed stage; 
 ARCHITECT = '''Read every inherited director plan before designing code. Retain PLAN.md and project-plan.json.
 Break the work into 1..40 small tasks in project-plan.json: {"tasks":[{"id":"lowercase-id","title":"...","owner":"developer|artist|sound-designer","dependencies":["task-id"],"needs":{"art":false,"audio":false,"ui":false,"ux":false},"description":"what this task delivers and anything its worker must know","risk":"normal|high","preserve":["optional path or narrow glob this task must leave byte-identical"]}],"constraints":[optional]}.
 Keep each task title under 120 characters; put detail in the description, in whatever form serves the worker. How a task is verified is for its worker and the verifier to decide from the goal.
-risk is optional (default normal). Use high only for security-sensitive, concurrency, data-migration or cross-cutting changes: those tasks get the second selected code reviewer.
+risk is optional (default normal). Mark security-sensitive, concurrency, data-migration and cross-cutting changes high so they receive the full workflow.
 If the work needs art, audio, UI or UX that PROJECT_CONTEXT scope marks false, set metadata.scope_additions to those domains, e.g. ["art"]. Added art/audio first runs the missing director, then this stage again with its plan; do not plan around a missing director.
 The only art review is ONE final gate on the complete, assembled and engine-rendered game: no individual task is visually reviewed, so nothing waits for or is blocked by how an asset looks. Every approved requirement must therefore be owned by a task (its `visual` list) and delivered completely there; a required element that no task owns sends the project back to planning when the final review finds it missing.
 For asset tasks state the world size and placement or scale reference where the plan or the approved reference gives them; an unspecified pixel size is an implementation decision for the artist, not a gap to fill and not a new mandatory field.
 Before writing tasks, load the task-writing skill. Together the tasks must deliver everything the user asked for; nobody checks the plan before tasks start, so that is on you.
 Asset tasks precede code tasks that integrate their output: declare those dependencies explicitly.
 Plans must preserve the directors' asset paths, visual and audio intent, and code integration contracts.
-The engine also runs a final integration cycle that assembles the whole product and checks it against the request. No code or asset writes in this stage.'''
+The engine checks the final assembled product against the request. A single light change can also serve as final integration. No code or asset writes in this stage.'''
+
+LIGHT_PLAN = '''Aim for 1 to 3 coherent tasks. Group setup, tests and usage notes with the working feature they support.
+Keep one straightforward change in one developer task covering the full scope. Split by playable or usable outcomes.
+If more tasks or high-risk work are needed, plan them honestly. The controller will use the full workflow.'''
+
+PLAYABLE_PLAN = '''The first task must have id "first-playable", owner "developer", dependencies [] and needs.art and needs.audio both false.
+It must launch on the intended platform. Include just enough setup, a real player control, visible state change, an objective or consequence and restart or repeat play.
+Include a repeatable smoke test. Use the approved direction for what is visible. Keep new asset production, additional content, component polish and documentation for later.
+Every other task, including every asset producer, must depend on first-playable directly or transitively. Maintain this loop through integration.'''
+
+PLAYABLE_WRITER = '''Deliver a runnable gameplay loop on the target platform. A player must be able to act, see the game respond,
+reach a meaningful outcome and restart or repeat. Include a short, repeatable smoke test and launch instructions in the manifest.
+Exercise the real controls and runtime. A build, menu or isolated logic test leaves the loop unverified.
+Have the smoke test exit nonzero on failure and print a final single line of JSON with observed strings for input, before, after, outcome and restart.'''
+
+PLAYABLE_VERIFY = '''Before PASS independently exercise the gameplay loop in the snapshot. Use the terminal to run
+`fw.py playable ABSOLUTE_SRC_DIR -- COMMAND [ARGS]`, where ABSOLUTE_SRC_DIR is the src_dir from fw.py snapshot in $HERMES_KANBAN_WORKSPACE.
+The helper runs COMMAND there. Inspect the test and adapt it in scratch if necessary. Launch the real target, send actual player input, assert a visible state
+change, reach an outcome and restart or repeat. Fail the test on broken behavior. A screenshot or a successful build alone is insufficient.
+End stdout with one JSON line of nonempty observed strings, e.g. {"input":"ArrowRight","before":"cell 0","after":"cell 1","outcome":"exit reached","restart":"back at cell 0"}.
+Attach the helper's playable.json along with report.md and the usual snapshot. Run this again after repairs and at integration.
+If gameplay is broken, return FAIL with an actionable finding. If a required runtime is unavailable, report the environment gap.'''
 
 REPLAN = '''This is a revision of the earlier plan; PROJECT_CONTEXT.replan gives the reason, the failing task and its findings.
 Load the task-writing skill first. Correct the plan defect: fix a wrong or unclear task, split oversized tasks, add missing tasks or dependencies.
@@ -355,6 +381,10 @@ def project_card(definition, stage, cycle, context, inputs, project, task=None):
     details = dict(scope=project.get('scope'), director_and_architecture_plans=project.get('plans', []),
                    task=task,
                    completed_tasks=project.get('completed', []), terminal=project.get('terminal'))
+    if project.get('workflow'):
+        details['workflow'] = project['workflow']
+        if task and (project.get('work', {}).get('single_delivery') or task['id'] == 'integration'):
+            details['request'] = context.get('request', '')
     if project.get('references') and stage.key != 'project-scope':
         details['approved_references'] = project['references']
     if stage.key == 'project-plan-review' and project.get('explained_candidates'):

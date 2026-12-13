@@ -218,6 +218,10 @@
     const doing = (run.active_stages || []).map(stageText);
     const facts = el('dl', { className: 'rb-facts' },
       el('dt', { textContent: 'Where it is' }), el('dd', { textContent: PHASES[run.phase] || (run.phase ? run.phase : '—') }),
+      run.workflow_mode ? el('dt', { textContent: 'Workflow' }) : null,
+      run.workflow_mode ? el('dd', { textContent: run.workflow_mode + ' · ' + run.workflow_reason }) : null,
+      run.playable_status ? el('dt', { textContent: 'Playable loop' }) : null,
+      run.playable_status ? el('dd', { textContent: run.playable_status }) : null,
       doing.length ? el('dt', { textContent: 'Working on now' }) : null, doing.length ? el('dd', { textContent: doing.join(', ') }) : null,
       run.branch ? el('dt', { textContent: 'Branch' }) : null, run.branch ? el('dd', { className: 'rb-mono', textContent: run.branch }) : null,
       el('dt', { textContent: 'Board' }), el('dd', { className: 'rb-mono' },

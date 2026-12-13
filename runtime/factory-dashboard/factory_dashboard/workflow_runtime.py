@@ -7,6 +7,7 @@ from .workflow_capture import WorkflowCapture
 from .workflow_templates import WorkflowTemplates
 from .workflow_service import WorkflowService, WorkflowDashboard
 from .workflow_state import WorkflowState
+from .project_flow import workflow_status
 
 
 def workflow_readiness():
@@ -41,6 +42,6 @@ def compose_workflows(dashboard,store,board_identity,board_path,readiness):
                     project = json.loads(row[0])
                     result['project'] = dict(mode=project['mode'], tasks=len(project['tasks']),
                         completed=sum(t['id'] != 'integration' for t in project['completed']),
-                        active_stages=project['active_keys'], retro=project.get('retro'))
+                        active_stages=project['active_keys'], retro=project.get('retro'), **workflow_status(project))
             return result
     return WorkflowDashboard(dashboard,WorkflowService(templates,capture,store,readiness),store,board_identity,read_state)

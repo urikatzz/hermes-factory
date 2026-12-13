@@ -9,9 +9,10 @@
 Targets (each only where it already exists in the live home):
   plugin     plugins/factory-models and every profiles/*/plugins/factory-models: exactly the bundle bundle_factory_plugin.py builds
   dashboard  factory-dashboard/: factory_dashboard/*.py, its assets, scripts/*.py and the plugin entry point
-  skills     factory-skills/worker/*/factory_art|factory_audio|factory_web modules and scripts/art_lint.py|audio_lint.py|web_scene_capture.py
+  skills     the installed art, audio, web and Unity modules, linters, capture scripts and Unity editor helper
              (existing files only: a skill's installer chose them), and every file of a skill tracked whole under
              runtime/factory-skills/worker/<name>/ (factory-worker, task-writing, factory-retro) where that skill is installed
+  patches    the installed hermes-patches toolkit, leaving the Hermes checkout untouched
   scripts    scripts/*.py: the installed cron scripts from runtime/factory-scripts (existing files only; a new cron script is
              installed together with its job)
 
@@ -59,11 +60,11 @@ def plan(home, bundle):
         pairs.append((DASH / 'tool-registry.json', app / 'tool-registry.json'))       # the runs page shows each tool's install state
     for skill in sorted(p for p in (home / 'factory-skills' / 'worker').glob('*') if p.is_dir()):
         # A skill install carries only the modules it needs (its installer chose them): replace those, never add others.
-        for package in ('factory_art', 'factory_audio', 'factory_web'):
-            for source in sorted(p for p in (REPO / package).glob('*') if p.is_file() and p.suffix in ('.py', '.mjs')):
+        for package in ('factory_art', 'factory_audio', 'factory_web', 'factory_unity', 'factory_unity/editor'):
+            for source in sorted(p for p in (REPO / package).glob('*') if p.is_file() and p.suffix in ('.py', '.mjs', '.cs')):
                 if (skill / package / source.name).is_file():
                     pairs.append((source, skill / package / source.name))
-        for tool in ('art_lint.py', 'audio_lint.py', 'web_scene_capture.py'):
+        for tool in ('art_lint.py', 'audio_lint.py', 'web_scene_capture.py', 'unity_scene_capture.py'):
             if (skill / 'scripts' / tool).is_file():
                 pairs.append((REPO / 'scripts' / tool, skill / 'scripts' / tool))
         tracked = REPO / 'runtime' / 'factory-skills' / 'worker' / skill.name
@@ -75,6 +76,11 @@ def plan(home, bundle):
     for source in sorted((REPO / 'runtime' / 'factory-scripts').glob('*.py')):
         if (scripts / source.name).is_file():
             pairs.append((source, scripts / source.name))
+    if (home / 'hermes-patches').is_dir():
+        kit = REPO / 'runtime/hermes-patches'
+        for pattern in ('patches/*.patch', '*.py', 'README.md', 'manifest.json'):
+            for source in sorted(kit.glob(pattern)):
+                pairs.append((source, home / 'hermes-patches' / source.relative_to(kit)))
     changed = [(s, d) for s, d in pairs if not d.exists() or not filecmp.cmp(s, d, shallow=False)]
     # New modules first, then changed ones, every entry point (__init__.py) last.
     return sorted(changed, key=lambda pair: (pair[1].name == '__init__.py', pair[1].exists()))

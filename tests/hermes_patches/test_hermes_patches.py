@@ -71,6 +71,43 @@ class PatchSetTests(unittest.TestCase):
         self.assertEqual((clean / 'hermes_cli/floor.webp').read_bytes(), payload)
         self.assertEqual(self.run_cli('--source', str(clean), 'status')[0], 0)
 
+    def test_a_new_export_does_not_claim_compatibility_with_old_revisions(self):
+        manifest = hp.load_manifest()
+        manifest['verified_with'].append('a' * 40)
+        hp.MANIFEST.write_text(json.dumps(manifest))
+        self.assertEqual(self.run_cli('export', '--tree', str(self.tree))[0], 0)
+        self.assertEqual(hp.load_manifest()['verified_with'], [hp.git(self.tree, 'rev-parse', 'HEAD').stdout.strip()])
+
+    def test_preflight_patches_only_a_disposable_copy_and_checks_behavior(self):
+        candidate = upstream(self.root / 'candidate')
+        local = candidate / 'hermes_cli/a.py'
+        local.write_text('local work\n')
+        def check_probe(source, *, home):
+            self.assertNotEqual(source, candidate)
+            self.assertEqual(Path(home), source.parent)
+            self.assertTrue(hp.status(source)['ok'])
+            self.assertIn('x3 = 300', (source / 'hermes_cli/a.py').read_text())
+            return dict(ok=True, detail='')
+        with mock.patch('probe_owner_model.probe', side_effect=check_probe) as probe:
+            code, out = self.run_cli('--source', str(candidate), 'preflight', 'HEAD')
+        self.assertEqual(code, 0, out)
+        self.assertFalse(probe.call_args.args[0].exists())
+        self.assertEqual(local.read_text(), 'local work\n')
+        self.assertFalse((candidate / 'hermes_cli/guard.py').exists())
+        self.assertFalse((self.root / '.hermes/backups').exists())
+
+    def test_preflight_refuses_unresolved_revisions_conflicts_and_broken_behavior(self):
+        candidate = upstream(self.root / 'candidate')
+        with mock.patch('probe_owner_model.probe', return_value=dict(ok=False, detail='worker selection ignored')) as probe:
+            code, out = self.run_cli('--source', str(candidate), 'preflight')
+            self.assertEqual(code, 2)
+            self.assertIn('worker selection ignored', out)
+            self.assertEqual(self.run_cli('--source', str(candidate), 'preflight', 'does-not-exist')[0], 2)
+            (candidate / 'hermes_cli/a.py').write_text('changed by upstream\n')
+            git(candidate, 'commit', '-qam', 'drift')
+            self.assertEqual(self.run_cli('--source', str(candidate), 'preflight')[0], 2)
+            probe.assert_called_once()
+
     def test_a_patched_tree_is_applied_and_a_pristine_one_is_missing_but_appliable(self):
         self.assertEqual(self.run_cli('--source', str(self.tree), 'status')[0], 0)
         clean = upstream(self.root / 'clean')
@@ -100,6 +137,44 @@ class PatchSetTests(unittest.TestCase):
         self.assertEqual(code, 2); self.assertIn('Refusing to apply', out)
         self.assertEqual((clean / 'hermes_cli/a.py').read_text(), before)
         self.assertFalse((clean / 'hermes_cli/guard.py').exists())
+
+    def test_update_that_left_the_exact_untracked_helper_can_be_repaired_in_place(self):
+        clean = upstream(self.root / 'updated')
+        helper = clean / 'hermes_cli/guard.py'
+        helper.write_text('GUARD_VERSION = 1\n')
+        identity = helper.stat().st_ino
+        self.assertEqual(self.run_cli('--source', str(clean), 'status')[0], 1)
+        self.assertEqual(self.run_cli('--source', str(clean), 'apply')[0], 0)
+        self.assertEqual(helper.stat().st_ino, identity)
+        self.assertEqual((clean / 'hermes_cli/a.py').read_text(), BASE_A.replace('x3 = 3\n', 'x3 = 300  # patched\n'))
+        self.assertEqual(self.run_cli('--source', str(clean), 'status')[0], 0)
+
+    def test_local_edits_to_a_retained_helper_are_never_overwritten(self):
+        clean = upstream(self.root / 'updated')
+        helper = clean / 'hermes_cli/guard.py'
+        helper.write_text('GUARD_VERSION = 2\n')
+        self.assertEqual(self.run_cli('--source', str(clean), 'apply')[0], 2)
+        self.assertEqual(helper.read_text(), 'GUARD_VERSION = 2\n')
+        self.assertEqual((clean / 'hermes_cli/a.py').read_text(), BASE_A)
+
+    def test_even_an_identical_symlink_is_a_conflict(self):
+        clean = upstream(self.root / 'updated')
+        helper = clean / 'hermes_cli/guard.py'
+        helper.symlink_to(self.tree / 'hermes_cli/guard.py')
+        self.assertEqual(self.run_cli('--source', str(clean), 'apply')[0], 2)
+        self.assertTrue(helper.is_symlink())
+
+    def test_rollback_does_not_remove_a_preexisting_helper(self):
+        clean = upstream(self.root / 'updated')
+        helper = clean / 'hermes_cli/guard.py'
+        helper.write_text('GUARD_VERSION = 1\n')
+        patch = self.patch_dir / 'patches/0001-core.patch'
+        patch.write_text(patch.read_text().replace('x3 = 300', 'x3 = = 3'))
+        code, out = self.run_cli('--source', str(clean), 'apply')
+        self.assertEqual(code, 2)
+        self.assertIn('rolled back', out)
+        self.assertEqual(helper.read_text(), 'GUARD_VERSION = 1\n')
+        self.assertEqual((clean / 'hermes_cli/a.py').read_text(), BASE_A)
 
     def test_unrelated_upstream_drift_around_an_applied_patch_still_counts_as_applied(self):
         (self.tree / 'hermes_cli/a.py').write_text((self.tree / 'hermes_cli/a.py').read_text().replace('x38 = 38\n', 'x38 = 380\n'))

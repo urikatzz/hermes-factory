@@ -78,7 +78,7 @@ class WorkflowGuards:
         if operation == 'claimed':
             conn.execute('UPDATE factory_workflow_stages SET active_run_id=? WHERE task_id=?', (proposed['run_id'],task_id))
             return
-        if operation in ('claim_task','claim_review_task','reclaim_task','block_task','schedule_task'):
+        if operation in ('claim_task','claim_review_task','reclaim_task','block_task','schedule_task','wake_due_scheduled'):
             return
         if operation == 'complete_task' and proposed.get('expected_run_id') is not None and proposed['expected_run_id'] == task['current_run_id']:
             run = conn.execute('SELECT profile,claim_lock FROM task_runs WHERE id=?', (task['current_run_id'],)).fetchone()

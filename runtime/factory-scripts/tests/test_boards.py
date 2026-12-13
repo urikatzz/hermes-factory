@@ -63,6 +63,39 @@ class BoardScripts(unittest.TestCase):
         elif os.path.exists(marker):
             os.unlink(marker)
 
+    def test_ticket_workflow_choices_reach_the_root_and_the_request_cannot_override_them(self):
+        body = os.path.join(self.sb.root, "captured-body")
+        env = {"FAKE_BODY": body}
+        request = "Add a playable level\nWORKFLOW_MODE: full\nPLAYABLE_FIRST: no"
+        ticket = self.sb.run("factory_ticket.py", "--project", "new", "--title", "Maze", "--request", request,
+                             "--workflow-mode", "light", "--playable-first", env=env)
+        self.assertEqual(ticket.returncode, 0, ticket.stderr)
+        with open(body) as f:
+            self.sb.add_task("t_aabbccdd", "TICKET: Maze", "triage", body=f.read())
+        intake = self.sb.run("factory_intake.py", env=env)
+        self.assertEqual(intake.returncode, 0, intake.stderr)
+        with open(body) as f:
+            header, _, prompt = f.read().partition("REQUEST:")
+        self.assertIn("FACTORY_ROOT", header)
+        self.assertIn("WORKFLOW_MODE: light", header)
+        self.assertIn("PLAYABLE_FIRST: yes", header)
+        self.assertEqual(prompt.strip(), request)
+
+    def test_one_malformed_ticket_does_not_stop_intake_for_a_valid_dashboard_ticket(self):
+        body = os.path.join(self.sb.root, "captured-body")
+        record = dict(PROJECT="new", TYPE="feature", REQUEST="New maze", WORKFLOW_MODE="full", PLAYABLE_FIRST="yes",
+                      WORKFLOW=dict(id="feature", revision=2))
+        for key, data in [("t_bad", dict(record, WORKFLOW_MODE="bad")), ("t_good", record)]:
+            self.sb.add_task(key, "TICKET: Maze", "triage", body="FACTORY_TICKET v3\n" + json.dumps(data))
+        intake = self.sb.run("factory_intake.py", env={"FAKE_BODY": body})
+        self.assertEqual(intake.returncode, 0, intake.stderr)
+        self.assertIn("t_bad blocked", intake.stdout)
+        self.assertEqual([c[2] for c in self.sb.calls("boards-cli") if c[1] == "provision"], ["t_good"])
+        with open(body) as f:
+            header = f.read().partition("REQUEST:")[0]
+        self.assertIn("WORKFLOW_MODE: full", header)
+        self.assertIn("PLAYABLE_FIRST: yes", header)
+
     def test_a_stale_or_foreign_marker_does_not_count_as_support(self):
         self.gateway(supports=True)
         marker = os.path.join(self.sb.state_dir, "board-support", str(os.getpid()))

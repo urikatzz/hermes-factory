@@ -45,6 +45,10 @@ class HermesIntake:
             'REQUEST': payload['prompt'],
         }
         version = 'v2'
+        if 'workflow_mode' in payload:
+            envelope['WORKFLOW_MODE'] = payload['workflow_mode']
+        if payload.get('playable_first'):
+            envelope['PLAYABLE_FIRST'] = 'yes'
         if payload.get('workflow_id'):
             envelope['WORKFLOW'] = {'id': payload['workflow_id'], 'revision': payload['workflow_revision']}
             version = 'v3'

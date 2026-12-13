@@ -74,7 +74,12 @@ class LayoutTests(Project):
                     validate_layout(broken, self.project)
 
     def test_the_engine_script_applies_the_pivot(self):
-        self.assertIn('importer.spritePivot', (ROOT / 'factory_unity/editor/FactorySceneBuilder.cs').read_text())
+        script = (ROOT / 'factory_unity/editor/FactorySceneBuilder.cs').read_text()
+        self.assertNotIn('importer.spriteAlignment', script)
+        self.assertIn('importer.ReadTextureSettings(settings)', script)
+        self.assertIn('settings.spriteAlignment = (int)SpriteAlignment.Custom', script)
+        self.assertIn('settings.spritePivot = new Vector2(o.pivot[0], o.pivot[1])', script)
+        self.assertIn('importer.SetTextureSettings(settings)', script)
 
     def test_completeness_names_the_required_elements_the_scene_does_not_cover(self):
         done = completeness(layout(), ['V1', 'V2', 'V3', 'V4'])
@@ -207,13 +212,14 @@ class RealEngineTests(Project):
         write_png(self.project / 'Assets/Art/door.png', solid(32, 64, (220, 30, 30)))     # red, small
         self.write_layout(layout(camera=dict(size=5, width=320, height=180, background=[0, 0, 1, 1]),
                                  objects=[dict(id='wall', asset='Assets/Art/wall.png', position=[0, 0], size_units=[17.8], sorting_order=0, covers=['V1']),
-                                          dict(id='door', asset='Assets/Art/door.png', position=[-4, 0], size_units=[2], sorting_order=2, covers=['V2'])]))
+                                          dict(id='door', asset='Assets/Art/door.png', position=[-4, 0], pivot=[0, 0.5], size_units=[2], sorting_order=2, covers=['V2'])]))
         record = capture(self.project, self.layout_path, self.root / 'out', ['V1', 'V2'], editor=editor, timeout=1800)
         shot = read_png(self.root / 'out/scene.png')
         at = lambda x, y: shot.pixels[y * shot.width + x][:3]
         self.assertTrue(record['engine']['graphics_device'])
         per_unit = 180 / (2 * 5)                                                 # camera size 5 shows 10 units over 180 px
-        green, red = at(250, 90), at(int(320 / 2 + (-4) * per_unit), 90)         # a point on the wall, and the centre of the door
+        # The left pivot puts the door between -4 and -2. A centered pivot would cover -5 to -3.
+        green, red = at(int(160 - 4.5 * per_unit), 90), at(int(160 - 2.5 * per_unit), 90)
         from collections import Counter
         colours = Counter(p[:3] for p in shot.pixels)
         self.assertEqual(set(colours), {(20, 200, 40), (220, 30, 30)})            # exactly the two textures, nothing else (no background, no stray sprite)

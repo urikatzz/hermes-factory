@@ -1,5 +1,5 @@
 """Shared helpers for the factory intake / alert scripts (stdlib only, no LLM)."""
-import json, os, re, signal, subprocess, sys, tempfile
+import hashlib, json, os, re, signal, subprocess, sys, tempfile
 
 HOME = os.path.expanduser("~/.hermes")
 STATE_DIR = os.path.join(HOME, "state", "factory")
@@ -155,16 +155,47 @@ def gateway_supports_boards():
         return False
 
 
-def hermes_patches_ok(max_age=3600):
-    """False only when a recent patch-guard result says the Factory's Hermes patches are missing or conflicting. No result (the guard never
-    ran) or a stale one does not block: the guard is a safety net, not a dependency."""
+def patch_fingerprint(source):
+    """Identify the actual checked files, including local patches that Git HEAD does not cover."""
+    kit = os.environ.get("HERMES_PATCHES_DIR") or os.path.join(HOME, "hermes-patches")
+    with open(os.path.join(kit, "manifest.json"), "rb") as f:
+        manifest = f.read()
+    digest = hashlib.sha256(manifest)
+    for patch in json.loads(manifest)["patches"]:
+        for entry in patch["files"]:
+            path = os.path.join(source, entry["path"])
+            if os.path.islink(path):
+                raise ValueError("Unexpected symbolic link in Hermes patches")
+            with open(path, "rb") as f:
+                digest.update(hashlib.sha256(f.read()).digest())
+    return digest.hexdigest()
+
+
+def hermes_patches_ok():
+    """An explicit guard failure pauses intake until a successful recheck. Older installs may have no guard."""
     try:
         with open(os.path.join(STATE_DIR, "hermes-patches.json")) as f:
             state = json.load(f)
-        import time
-        return bool(state.get("ok")) or time.time() - state.get("checked_at", 0) > max_age
-    except (OSError, ValueError, AttributeError):
+    except FileNotFoundError:
         return True
+    except (OSError, ValueError):
+        return False
+    if not isinstance(state, dict) or state.get("ok") is not True:
+        return False
+    behavior = state.get("behavior", {})
+    if not isinstance(behavior, dict) or behavior.get("ok") is False:
+        return False
+    # Intake can tick between an upstream update and the next patch check.
+    source = os.environ.get("HERMES_SOURCE") or os.path.join(HOME, "hermes-agent")
+    if os.path.exists(os.path.join(source, ".git", "index.lock")):
+        return False
+    try:
+        code, head, _ = git(source, "rev-parse", "HEAD")
+        if "fingerprint" in state and state["fingerprint"] != patch_fingerprint(source):
+            return False
+    except (OSError, subprocess.TimeoutExpired, KeyError, TypeError, ValueError):
+        return False
+    return code == 0 and head == state.get("head")
 
 
 def record_activation(state, detail=""):
@@ -268,10 +299,10 @@ FIELD = re.compile(r"^([A-Z_]+):[ \t]*(.*)$")
 
 
 def parse_ticket(body):
-    """FACTORY_TICKET v1 header: single-line fields, then a REQUEST: block that runs to the next field (an older ACCEPTANCE: block joins the request)."""
+    """Structured tickets or legacy headers. Inside REQUEST only an older ACCEPTANCE block has meaning."""
     if (body or "").startswith(("FACTORY_TICKET v2\n", "FACTORY_TICKET v3\n")):
         fields = json.loads(body.split("\n", 1)[1])
-        allowed = {"PROJECT", "TYPE", "ACCEPTANCE", "REQUEST"}   # ACCEPTANCE: older tickets; its text joins the request
+        allowed = {"PROJECT", "TYPE", "ACCEPTANCE", "REQUEST", "WORKFLOW_MODE", "PLAYABLE_FIRST"}
         if (body or "").startswith("FACTORY_TICKET v3\n"):
             allowed.add("WORKFLOW")
         if not isinstance(fields, dict) or not {"PROJECT", "TYPE", "REQUEST"} <= set(fields) or set(fields) - allowed:
@@ -286,16 +317,25 @@ def parse_ticket(body):
             raise ValueError("Factory ticket requires project and request")
         if fields["TYPE"] not in {"feature", "bug", "chore", "art", "audio"}:
             raise ValueError("Invalid Factory ticket type")
-        return fold_acceptance(fields)
+        return ticket_fields(fields)
     fields, cur = {}, None
     for line in (body or "").splitlines():
         m = FIELD.match(line)
-        if m and m.group(1) in {"PROJECT", "SLUG", "NEW_DIR", "ACCEPTANCE", "REQUEST", "DECOMPOSE", "ISOLATION", "TYPE"}:
+        if m and m.group(1) in {"PROJECT", "SLUG", "NEW_DIR", "ACCEPTANCE", "REQUEST", "DECOMPOSE", "ISOLATION", "TYPE",
+                               "WORKFLOW_MODE", "PLAYABLE_FIRST"} and ("REQUEST" not in fields or m.group(1) == "ACCEPTANCE"):
             cur = m.group(1)
             fields[cur] = m.group(2)
         elif cur:
             fields[cur] += "\n" + line
-    return fold_acceptance({k: v.strip() for k, v in fields.items()})
+    return ticket_fields({k: v.strip() for k, v in fields.items()})
+
+
+def ticket_fields(fields):
+    if fields.get("WORKFLOW_MODE", "auto") not in ("auto", "light", "full"):
+        raise ValueError("WORKFLOW_MODE must be auto, light or full")
+    if fields.get("PLAYABLE_FIRST", "no") not in ("yes", "no"):
+        raise ValueError("PLAYABLE_FIRST must be yes or no")
+    return fold_acceptance(fields)
 
 
 def fold_acceptance(fields):

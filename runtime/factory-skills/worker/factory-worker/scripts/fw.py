@@ -11,6 +11,7 @@
                                         (a worker's `fw.py manifest`); the on-disk manifest is never rewritten
   snapshot PROJECT_DIR WS [--expect S12]
                                         reader: WS/src-<sha12>.tgz (manifest files only) + WS/src-<sha12>/
+  playable SRC_DIR -- COMMAND [ARGS]    verifier: run a gameplay smoke test in that snapshot and write WS/playable.json
   delta    BASE_TGZ NEW_DIR OUT_DIFF    cycle>=2 reader: extract BASE_TGZ beside OUT_DIFF, diff -ruN (BASE_TGZ `none`: no baseline, exit 0 and an explanatory OUT_DIFF)
   audit    DIR [--project-dir P]        verifier release audit of the manifest in DIR (read-only)
   publish-cmds PROJECT_DIR SLUG         text only: git/gh commands a HUMAN may run to publish
@@ -37,6 +38,7 @@ import shutil
 import subprocess
 import sys
 import tarfile
+import tempfile
 
 MANIFEST, INCLUDE, PLAN, MARKER = ".factory/SHA256SUMS", ".factory/include.txt", ".factory/PLAN.md", ".fw-snapshot"
 TGZ_ATTACH_MAX = 25 * 1024 * 1024  # kanban attachment cap (hermes_cli/kanban_db.py:132)
@@ -381,6 +383,49 @@ def cmd_snapshot(a):
           "src_dir": src, "files": copy["files"], "project_dir": root}, code)
 
 
+def cmd_playable(a):
+    """Only the verifier runs the game. The controller matches the receipt to this terminal call."""
+    src = abs_dir(a.src_dir, "SRC_DIR")
+    ws = abs_dir(os.environ.get("HERMES_KANBAN_WORKSPACE"), "HERMES_KANBAN_WORKSPACE")
+    task, run = os.environ.get("HERMES_KANBAN_TASK"), os.environ.get("HERMES_KANBAN_RUN_ID")
+    match = re.fullmatch(r"src-([a-f0-9]{12})", os.path.basename(src))
+    if not (match and os.path.dirname(src) == ws and os.path.isfile(os.path.join(src, MARKER))):
+        raise Refused("Use the src_dir from fw.py snapshot in your scratch workspace", 2)
+    if not task or not run or not a.command:
+        raise Refused("Run in your verifier session with a smoke test command after --", 2)
+    manifest = match.group(1)
+    before, code = check(src, manifest)
+    if code:
+        emit(before, code)
+    # A build can produce a very large log. Only the final JSON line belongs in the receipt.
+    with tempfile.TemporaryFile() as log:
+        result = subprocess.run(a.command, cwd=src, stdout=log, stderr=subprocess.STDOUT, timeout=1200)
+        log.seek(max(0, log.tell() - 16384))
+        tail = log.read().decode("utf-8", errors="replace").strip()
+    if result.returncode:
+        raise Refused("Gameplay smoke test failed", 4, exit_code=result.returncode, output=tail[-2000:])
+    after, code = check(src, manifest)
+    if code:
+        emit(after, code)
+    fields = ("input", "before", "after", "outcome", "restart")
+    try:
+        observed = json.loads(tail.splitlines()[-1])
+    except (ValueError, IndexError):
+        raise Refused("End the smoke test output with one line of JSON containing " + ", ".join(fields), 4)
+    if not isinstance(observed, dict) or any(not isinstance(observed.get(k), str) or not 1 <= len(observed[k].strip()) <= 1000 for k in fields):
+        raise Refused("Report nonempty observations (1-1000 characters each) for " + ", ".join(fields), 4)
+    if observed["before"].strip() == observed["after"].strip():
+        raise Refused("The input did not change the observed game state", 4)
+    record = dict(schema="factory-playable/v1", manifest_sha12=manifest, task_id=task, run_id=run,
+                  **{k: observed[k].strip() for k in fields})
+    data = json.dumps(record, sort_keys=True).encode()
+    path = os.path.join(ws, "playable.json")
+    with tempfile.NamedTemporaryFile(dir=ws, delete=False) as proof:
+        proof.write(data)
+    os.replace(proof.name, path)
+    emit(dict(ok=True, artifact=path, receipt="factory-playable/v1:" + hashlib.sha256(data).hexdigest()))
+
+
 def cmd_delta(a):
     new = abs_dir(a.new_dir, "NEW_DIR")
     if a.base_tgz == "none":
@@ -536,6 +581,7 @@ def main():
     for name, fn, args, opts in (("manifest", cmd_manifest, ["project_dir"], []),
                                  ("check", cmd_check, ["project_dir"], ["--expect", "--owned", "--baseline-tgz"]),
                                  ("snapshot", cmd_snapshot, ["project_dir", "workspace"], ["--expect"]),
+                                 ("playable", cmd_playable, ["src_dir"], []),
                                  ("delta", cmd_delta, ["base_tgz", "new_dir", "out_diff"], []),
                                  ("audit", cmd_audit, ["dir"], ["--project-dir"]),
                                  ("publish-cmds", cmd_publish, ["project_dir", "slug"], []),
@@ -546,6 +592,7 @@ def main():
         for opt in opts:
             s.add_argument(opt)
         s.set_defaults(fn=fn)
+    sub.choices["playable"].add_argument("command", nargs=argparse.REMAINDER)
     sub.choices["manifest"].add_argument("--final", action="store_true",
                                          help="final integration: every planned include path must exist")
     a = p.parse_args()

@@ -6,13 +6,15 @@ This checkout complements an existing Hermes Factory installation. It is not a s
 
 ## Agents and workflow
 
-Factory v2 plans the project first: the art/audio directors plan when needed, a human approves the art plan, and the architect splits the work into small dependent tasks. Each task then runs its own cycle of writing, verification, reviews, and bounded specialist repairs; a task that cannot be repaired stops for a human, who can grant more repairs or pick a stronger model.
+Factory v2 scopes each request, brings in art and audio directors when needed, and waits for human approval of the art plan. The architect plans dependent tasks. Small, normal-risk projects can use **light review** with independent verification per task and one final reviewer panel. Full review keeps a panel for every task. New games must prove a working gameplay loop before content production.
 
 <p align="center">
   <img src="docs/images/factory-agents.svg?v=4" alt="Factory v2: relevant directors before architecture, small dependent tasks, verification before reviews, specialist repairs with scoped re-reviews, bounded replanning, final integration, factory-retro, and the human touchpoints: request, art plan approval, review and recovery." width="100%">
 </p>
 
-Final integration repeats the cycle over the assembled project with the complete review panel, and `factory-retro` then proposes improvements to Factory itself. Existing tasks retain their captured v1 workflows.
+Every delivery gets independent verification and the complete review panel. An eligible single change doubles as final integration. Games repeat the play test at delivery. Existing projects retain their captured workflows.
+
+Before updating Hermes, [check the candidate revision](runtime/hermes-patches/README.md) with `python3 runtime/hermes-patches/hermes_patches.py preflight REV`. This uses a temporary checkout.
 
 See the [project workflow guide](docs/project-workflows.md) for the execution contract, installation, and verification. The runtime source in [`runtime/factory-dashboard`](runtime/factory-dashboard) is installed into an existing Hermes home rather than run from this checkout.
 
@@ -156,6 +158,7 @@ Hermes loads this package through the plugin in `runtime/factory-dashboard/integ
 | File | What it does | Triggered by |
 |---|---|---|
 | `workflow_controller.py` | Moves a workflow from one phase to the next and survives restarts. Hermes alone launches the workers. | Plugin hooks (dispatch tick, task completed) |
+| `project_flow.py` | Selects light or full review and identifies the stages that require gameplay evidence. | v2 controller and dashboard |
 | `project_controller.py` | Runs a project in two levels (directors → architect → small tasks → integration) through the guarded board API. This is the main brain. | `workflow_controller` |
 | `project_cards.py` | Builds the instructions for each stage that a worker receives on its card, including which art, audio or Unity scripts to run. | `project_controller` |
 | `project_policy.py` | Pure policy for planning, picking reviewers and specialist repairs. | `project_controller`, `workflow_capture`, `workflow_service` |

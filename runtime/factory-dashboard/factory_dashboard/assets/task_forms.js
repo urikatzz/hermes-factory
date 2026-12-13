@@ -41,14 +41,30 @@ const FactoryTaskForms=(()=>{
   const title=field(m.dialog,'Title'),project=field(m.dialog,'Project','select'),type=field(m.dialog,'Type','select'),prompt=field(m.dialog,'Task prompt','textarea');
   title.maxLength=200;prompt.rows=7;
   options(type,['feature','bug','chore','art','audio'].map(v=>[v,v]));
-  const review=el('pre',null,'settings-review');m.dialog.append(review);
+  const review=el('pre',null,'settings-review');
   let identity=crypto.randomUUID();let defaults,prepared=null,accepted=false,workflowData,workflowSelection;
   const workflow=context.workflows?field(m.dialog,'Workflow','select'):null;
+  const route=el('div',null,'workflow-options');
+  const mode=field(route,'Review schedule','select'),play=field(route,'Playable loop','select');
+  options(mode,[['auto','Automatic'],['light','Light if eligible'],['full','Full review per task']]);
+  options(play,[['auto','Automatic for games'],['yes','Require first']]);
+  if(workflow){route.hidden=true;m.dialog.append(route);}
   const workflowNote=el('pre',null,'settings-review');if(workflow)m.dialog.append(workflowNote);
-  function showWorkflow(){if(!workflowSelection)return;workflow.value=workflowSelection.value().workflow_id;workflowNote.textContent=FactoryWorkflowForms.summaryText(workflowSelection.definition())+(workflowSelection.mismatch()?'\nThis workflow differs from the selected task type.':'');}
+  const profiles=el('details');profiles.append(el('summary','Worker model settings'),review);m.dialog.append(profiles);
+  function showWorkflow(){
+   if(!workflowSelection)return;
+   const definition=workflowSelection.definition();
+   workflow.value=workflowSelection.value().workflow_id;
+   route.hidden=definition.execution_version!==2||['art','audio'].includes(definition.task_type);
+   workflowNote.textContent=FactoryWorkflowForms.summaryText(definition)+(workflowSelection.mismatch()?'\nThis workflow differs from the selected task type.':'');
+  }
   if(workflow){workflow.onchange=()=>{workflowSelection.choose(workflow.value);showWorkflow();};type.onchange=()=>{workflowSelection.changeType(type.value);showWorkflow();};}
-  const inputs=[title,project,type,prompt,...(workflow?[workflow]:[])];
-  function payload(){return {submission_id:identity,defaults_revision:defaults.revision,title:title.value,project:project.value,type:type.value,prompt:prompt.value,...(workflowSelection?workflowSelection.value():{})};}
+  const inputs=[title,project,type,prompt,...(workflow?[workflow,mode,play]:[])];
+  function payload(){
+   const choices=workflowSelection&&!route.hidden?{workflow_mode:mode.value,playable_first:play.value==='yes'}:{};
+   return {submission_id:identity,defaults_revision:defaults.revision,title:title.value,project:project.value,type:type.value,prompt:prompt.value,
+           ...(workflowSelection?workflowSelection.value():{}),...choices};
+  }
   function showSettings(data){review.textContent=Object.entries(data.roles).map(([role,v])=>`${role}: ${v.provider} / ${v.model} · ${v.effort}`).join('\n');}
   async function success(result){accepted=true;submit.disabled=true;inputs.forEach(i=>i.disabled=true);m.feedback.textContent=`Accepted into Factory queue · ${result.ticket_id||result.root_id}.`;context.onSubmitted(result);}
   const submit=button('Submit to Factory queue',async()=>{
@@ -75,7 +91,7 @@ const FactoryTaskForms=(()=>{
    const selected=project.value;options(project,projects.map(p=>[p.id,p.label]));if(projects.some(p=>p.id===selected))project.value=selected;
    if(workflow){workflowData=await context.api('/api/workflows');if(workflowSelection)workflowSelection.refresh(workflowData);else workflowSelection=FactoryWorkflowForms.selection(workflowData,type.value);options(workflow,workflowData.templates.filter(t=>!t.archived).map(t=>[t.template_id,`${t.name} · r${t.revision}`]));showWorkflow();}
    showSettings(defaults);submit.disabled=!defaults.activation.enabled||(workflow&&!workflowData?.enabled);
-   m.feedback.textContent=defaults.activation.enabled?'Review the profile settings above before submitting.':'Submission is disabled until snapshot enforcement is active.';
+   m.feedback.textContent=defaults.activation.enabled?'Review the workflow and worker settings before submitting.':'Submission is disabled until snapshot enforcement is active.';
   }
   const edit=button('Edit unqueued request',async()=>{
    if(accepted)return;

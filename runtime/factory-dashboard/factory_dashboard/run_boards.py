@@ -13,6 +13,7 @@ from urllib.parse import quote
 
 from .board_registry import BoardRegistry, BoardResolver, FactoryBoard
 from .model_policy import ConfigurationError
+from .project_flow import workflow_status
 
 
 class ProvisionError(ConfigurationError):
@@ -73,6 +74,7 @@ def describe_root(conn, root_id):
                                   phrase='APPROVE %s %s %s' % (root_id, awaiting['sha256'][:12], digest))
     if project:
         result['project_mode'] = project.get('mode')
+        result.update(workflow_status(project))
         result['active_stages'] = list(project.get('active_keys', []))
     return result
 

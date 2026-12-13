@@ -125,7 +125,7 @@ class Factory:
             kanban_db_dispatch.dispatch_once(conn, spawn_fn=spawn or fake_spawn, board=board, max_spawn=8)
         return spawned
 
-    def drive(self, board, root, max_rounds=24, only_until=None):
+    def drive(self, board, root, max_rounds=24, only_until=None, *, workflow_size=None):
         """Complete every runnable stage with synthetic passing evidence (same contract as native_smoke); returns stages completed."""
         kb = self.kb
         completed = 0
@@ -159,6 +159,8 @@ class Factory:
                                     release_audit='PASS', publish_commands=['git status'], checks_failed=0, findings=[])
                     if stage['profile'] == 'factory-orchestrator':
                         metadata['project_scope'] = dict(art=False, audio=False, ui=False, ux=False)
+                        if workflow_size:
+                            metadata['workflow_size'] = workflow_size
                     summary = 'VERDICT=%s STAGE=%s CYCLE=%d MANIFEST=%s' % (verdict, kind.upper(), stage['cycle'] + 1, manifest)
                     assert kb.complete_task(conn, task.id, result='Synthetic test completion', summary=summary, metadata=metadata,
                                             expected_run_id=task.current_run_id, fire_lifecycle_hook=False)

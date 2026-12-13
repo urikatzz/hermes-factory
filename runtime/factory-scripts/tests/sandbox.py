@@ -51,6 +51,9 @@ if cmd == "list":
 elif cmd == "show":
     print(json.dumps(fx["show"][argv[1]]))
 elif cmd == "create":
+    if os.environ.get("FAKE_BODY") and "--body-file" in argv:
+        with open(os.environ["FAKE_BODY"], "w") as f:
+            f.write(sys.stdin.read())
     key = argv[argv.index("--idempotency-key") + 1] if "--idempotency-key" in argv else "x"
     print(json.dumps({"id": "t_root_" + key.replace("intake-", "")}))
 elif cmd in ("unblock", "block", "comment", "complete", "archive", "specify", "decompose", "promote"):
